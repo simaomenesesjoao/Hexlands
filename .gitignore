@@ -1,0 +1,34 @@
+# dependencies
+node_modules/
+
+# build output (npm run build)
+packages/client/dist/
+*.tsbuildinfo
+
+# game data: saved games, event logs, chat, seat tokens and the operator token (data/announce.token)
+data/
+
+# test output
+e2e/results/
+test-results/
+playwright-report/
+coverage/
+
+# logs and local environment
+*.log
+.env
+.env.*
+
+# Python (art scripts)
+__pycache__/
+*.pyc
+
+# reference screenshot of another game's UI: not ours to publish
+ui.webp
+
+# editors and OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db

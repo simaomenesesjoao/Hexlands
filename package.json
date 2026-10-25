@@ -1,0 +1,26 @@
+{
+  "name": "hexlands",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "announce": "tsx packages/server/src/announce.ts",
+    "fuzz": "tsx packages/engine/scripts/fuzz.ts",
+    "dev": "tsx watch packages/server/src/main.ts",
+    "build": "npm run build -w @hexlands/client",
+    "start": "npm run build && tsx packages/server/src/main.ts",
+    "e2e": "npm run build && playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.64.1",
+    "@types/node": "^26.6.5",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.0.5"
+  }
+}
