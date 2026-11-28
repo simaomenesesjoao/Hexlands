@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { RESOURCES, type GameEvent, type LegalActions } from './types.ts';
+import { CARDS, EXPANSIONS, RESOURCES, TRACKS, type GameEvent, type LegalActions } from './types.ts';
 import type { PlayerView } from './views.ts';
 import type { ApiDescription } from './api.ts';
 
@@ -11,7 +11,13 @@ export const PROTOCOL_VERSION = 1;
 const id = z.string().min(1).max(64);
 const resource = z.enum(RESOURCES);
 const amount = z.number().int().min(0).max(99).optional();
-const bundle = z.object({ wood: amount, brick: amount, sheep: amount, wheat: amount, ore: amount }).strict();
+const card = z.enum(CARDS);
+const bundle = z.object({ wood: amount, brick: amount, sheep: amount, wheat: amount, ore: amount, cloth: amount, coin: amount, paper: amount }).strict();
+const progressCard = z.enum([
+  'alchemist', 'crane', 'mining', 'irrigation', 'printer', 'inventor', 'engineer', 'medicine', 'smith', 'buildRoads',
+  'bishop', 'diplomat', 'warlord', 'wedding', 'intrigue', 'saboteur', 'spy', 'deserter', 'constitution',
+  'merchant', 'commercialHarbor', 'merchantFleet', 'masterMerchant', 'tradeMonopoly', 'resourceMonopoly',
+]);
 
 /**
  * Commands as sent by clients. The `player` field is absent on the wire: the server fills it in
@@ -20,7 +26,7 @@ const bundle = z.object({ wood: amount, brick: amount, sheep: amount, wheat: amo
 export const clientCommandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('LeaveGame') }),
   z.object({ type: z.literal('SetRule'), rule: id, enabled: z.boolean() }),
-  z.object({ type: z.literal('SetSettings'), discardLimit: z.number().int().optional(), victoryPoints: z.number().int().optional(), turnSeconds: z.number().int().optional(), map: z.string().max(40).optional() }),
+  z.object({ type: z.literal('SetSettings'), discardLimit: z.number().int().optional(), victoryPoints: z.number().int().optional(), turnSeconds: z.number().int().optional(), map: z.string().max(40).optional(), expansions: z.array(z.enum(EXPANSIONS)).max(2).optional() }),
   z.object({ type: z.literal('StartGame') }),
   z.object({ type: z.literal('BuildRoad'), edge: id }),
   z.object({ type: z.literal('BuildSettlement'), vertex: id }),
@@ -29,12 +35,41 @@ export const clientCommandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('Discard'), resources: bundle }),
   z.object({ type: z.literal('MoveRobber'), hex: id }),
   z.object({ type: z.literal('StealFrom'), victim: id }),
+  z.object({ type: z.literal('BuildShip'), edge: id }),
+  z.object({ type: z.literal('MoveShip'), from: id, to: id }),
+  z.object({ type: z.literal('ChooseGold'), resources: bundle }),
+  z.object({ type: z.literal('HireKnight'), vertex: id }),
+  z.object({ type: z.literal('ActivateKnight'), vertex: id }),
+  z.object({ type: z.literal('PromoteKnight'), vertex: id }),
+  z.object({ type: z.literal('MoveKnight'), from: id, to: id }),
+  z.object({ type: z.literal('ChaseRobber'), vertex: id }),
+  z.object({ type: z.literal('BuildWall'), vertex: id }),
+  z.object({ type: z.literal('Improve'), track: z.enum(TRACKS) }),
+  z.object({ type: z.literal('PlaceKnight'), vertex: id }),
+  z.object({ type: z.literal('GiveKnight'), vertex: id }),
+  z.object({ type: z.literal('LoseCity'), vertex: id }),
+  z.object({ type: z.literal('PickProgressDeck'), track: z.enum(TRACKS) }),
+  z.object({ type: z.literal('DiscardProgress'), card: progressCard }),
+  z.object({ type: z.literal('GiveCards'), cards: bundle }),
+  z.object({ type: z.literal('TakeProgress'), card: progressCard }),
+  z.object({ type: z.literal('ChooseMetropolis'), vertex: id }),
+  z.object({
+    type: z.literal('PlayProgress'),
+    card: progressCard,
+    resource: card.optional(),
+    victim: id.optional(),
+    cards: bundle.optional(),
+    hexes: z.array(id).max(2).optional(),
+    edge: id.optional(),
+    vertex: id.optional(),
+    dice: z.tuple([z.number().int().min(1).max(6), z.number().int().min(1).max(6)]).optional(),
+  }),
   z.object({ type: z.literal('BuyDevCard') }),
   z.object({ type: z.literal('PlayKnight') }),
   z.object({ type: z.literal('PlayRoadBuilding') }),
   z.object({ type: z.literal('PlayYearOfPlenty'), resources: z.tuple([resource, resource]) }),
   z.object({ type: z.literal('PlayMonopoly'), resource }),
-  z.object({ type: z.literal('BankTrade'), give: resource, get: resource }),
+  z.object({ type: z.literal('BankTrade'), give: card, get: card }),
   z.object({ type: z.literal('ProposeTrade'), give: bundle, get: bundle, to: z.array(id).max(6).optional() }),
   z.object({ type: z.literal('RespondTrade'), tradeId: z.number().int(), accept: z.boolean() }),
   z.object({ type: z.literal('ConfirmTrade'), tradeId: z.number().int(), with: id }),

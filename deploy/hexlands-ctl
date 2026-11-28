@@ -1,0 +1,48 @@
+#!/bin/bash
+# The only thing hexlands_deploy may do as root (see sudoers.example). Lives root-owned in
+# /opt/hexlands/admin. It takes fixed words only: no paths, no free text.
+#   hexlands-ctl restart prod|staging     back up the data folder, then restart the service
+#   hexlands-ctl logs prod|staging        last log lines
+#   hexlands-ctl clone-data               replace staging's games with a copy of production's
+set -euo pipefail
+
+BASE=/opt/hexlands
+BACKUPS=$BASE/backups
+KEEP_BACKUPS=20
+
+case "${2:-}" in
+  prod)    SVC=hexlands;         DATA=$BASE/data/prod;    OWNER=hexlands ;;
+  staging) SVC=hexlands-staging; DATA=$BASE/data/staging; OWNER=hexlands_staging ;;
+  *) [[ "${1:-}" == clone-data ]] || { echo "usage: hexlands-ctl restart|logs prod|staging | clone-data" >&2; exit 2; } ;;
+esac
+
+backup() { # backup <data dir>: hexlands-<env>-<time>.tgz, holding the folder prod/ or staging/
+  install -d -m 700 "$BACKUPS"
+  local name; name=$(basename "$1")
+  tar -czf "$BACKUPS/hexlands-$name-$(date +%Y%m%d-%H%M%S).tgz" -C "$(dirname "$1")" "$name"
+  # shellcheck disable=SC2012
+  ls -1t "$BACKUPS"/hexlands-"$name"-*.tgz | tail -n +$((KEEP_BACKUPS + 1)) | xargs -r rm -f
+}
+
+case "${1:-}" in
+  restart)
+    backup "$DATA"
+    systemctl restart "$SVC"
+    ;;
+  logs)
+    journalctl -u "$SVC" -n 100 --no-pager
+    ;;
+  clone-data)
+    # the data folders are written by the game users, so never follow symlinks inside them
+    backup "$BASE/data/staging"
+    systemctl stop hexlands-staging
+    find "$BASE/data/staging" -mindepth 1 -delete
+    cp -a "$BASE/data/prod/." "$BASE/data/staging/"
+    chown -R -h hexlands_staging:hexlands_staging "$BASE/data/staging"
+    systemctl start hexlands-staging
+    ;;
+  *)
+    echo "usage: hexlands-ctl restart|logs prod|staging | clone-data" >&2
+    exit 2
+    ;;
+esac

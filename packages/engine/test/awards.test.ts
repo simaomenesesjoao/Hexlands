@@ -9,7 +9,7 @@ function blank(seed = 31) {
     s.buildings = {};
     s.roads = {};
     s.robber = s.tiles.find((x) => x.terrain === 'desert')!.id;
-    for (const p of s.players) p.pieces = { road: 15, settlement: 5, city: 4 };
+    for (const p of s.players) p.pieces = { road: 15, settlement: 5, city: 4, ship: 15, wall: 3 };
   });
   roll(g, 1, 1);
   return g;
@@ -98,7 +98,7 @@ describe('longest road', () => {
     placeBuilding(g, rival, b.vertices[0]);
     placeRoads(g, rival, b.edges.slice(0, 4));
     edit(g, (s) => {
-      s.players.find((p) => p.id === rival)!.hand = { wood: 1, brick: 1, sheep: 0, wheat: 0, ore: 0 };
+      s.players.find((p) => p.id === rival)!.hand = { wood: 1, brick: 1, sheep: 0, wheat: 0, ore: 0, cloth: 0, coin: 0, paper: 0 };
     });
     // rival has 5 as well -> tie, holder keeps
     placeRoads(g, rival, [b.edges[4]]);

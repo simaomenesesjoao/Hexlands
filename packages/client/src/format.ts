@@ -1,7 +1,44 @@
-import type { GameEvent, Resource, Res } from '@hexlands/engine';
+import type { Card, GameEvent, ProgressCard, Res, Resource, Track } from '@hexlands/engine';
 
-export const RES_ICON: Record<Resource, string> = { wood: '🌲', brick: '🧱', sheep: '🐑', wheat: '🌾', ore: '⛰️' };
-export const RES_NAME: Record<Resource, string> = { wood: 'Wood', brick: 'Brick', sheep: 'Sheep', wheat: 'Wheat', ore: 'Ore' };
+export const RES_ICON: Record<Card, string> = { wood: '🌲', brick: '🧱', sheep: '🐑', wheat: '🌾', ore: '⛰️', cloth: '🧵', coin: '🪙', paper: '📜' };
+export const RES_NAME: Record<Card, string> = { wood: 'Wood', brick: 'Brick', sheep: 'Sheep', wheat: 'Wheat', ore: 'Ore', cloth: 'Cloth', coin: 'Coin', paper: 'Paper' };
+/** Every card type in hand order; resources only unless Cities & Knights is on. */
+export const CARD_ORDER: Card[] = ['wood', 'brick', 'sheep', 'wheat', 'ore', 'cloth', 'coin', 'paper'];
+export const cardOrder = (ck: boolean): Card[] => (ck ? CARD_ORDER : CARD_ORDER.slice(0, 5));
+
+export const TRACK_INFO: Record<Track, { name: string; color: string; card: Card; icon: string; perk: string }> = {
+  trade: { name: 'Trade', color: '#e6b422', card: 'cloth', icon: '🏪', perk: 'Level 3: trade house — commodities trade 2:1 with the bank' },
+  politics: { name: 'Politics', color: '#3d7be0', card: 'coin', icon: '🏛️', perk: 'Level 3: fortress — knights can be promoted to mighty' },
+  science: { name: 'Science', color: '#3aa655', card: 'paper', icon: '🔬', perk: 'Level 3: aqueduct — a free resource when the dice give you nothing' },
+};
+export const PROGRESS_INFO: Record<ProgressCard, { name: string; icon: string; track: Track; help: string }> = {
+  alchemist: { name: 'Alchemist', icon: '⚗️', track: 'science', help: 'Before you roll, choose the result of both dice (the event die is still rolled)' },
+  crane: { name: 'Crane', icon: '🏗️', track: 'science', help: 'Your next city improvement this turn costs 1 less commodity' },
+  mining: { name: 'Mining', icon: '⛏️', track: 'science', help: 'Take 2 ore for each Mountains hex next to your settlements and cities' },
+  irrigation: { name: 'Irrigation', icon: '💧', track: 'science', help: 'Take 2 wheat for each Fields hex next to your settlements and cities' },
+  printer: { name: 'Printer', icon: '🖨️', track: 'science', help: '1 victory point (counted at once)' },
+  inventor: { name: 'Inventor', icon: '💡', track: 'science', help: 'Swap two number tokens (never a 2, 12, 6 or 8)' },
+  engineer: { name: 'Engineer', icon: '🧱', track: 'science', help: 'Build a city wall for free' },
+  medicine: { name: 'Medicine', icon: '💊', track: 'science', help: 'Your next city this turn costs only 2 ore and 1 wheat' },
+  smith: { name: 'Smith', icon: '⚒️', track: 'science', help: 'Promote up to 2 knights by one level for free this turn' },
+  buildRoads: { name: 'Road building', icon: '🛣️', track: 'science', help: 'Build 2 roads (or ships) for free' },
+  bishop: { name: 'Bishop', icon: '⛪', track: 'politics', help: 'Move the robber and take a card from every player next to it (once the robber is awake)' },
+  diplomat: { name: 'Diplomat', icon: '🕊️', track: 'politics', help: 'Remove any open road or ship; if it is yours you may lay it again at once' },
+  warlord: { name: 'Warlord', icon: '🚩', track: 'politics', help: 'Activate all your knights for free' },
+  wedding: { name: 'Wedding', icon: '💍', track: 'politics', help: 'Each player with more points than you gives you 2 cards of their choice' },
+  intrigue: { name: 'Intrigue', icon: '🗡️', track: 'politics', help: 'Push an enemy knight off a spot that one of your roads or ships reaches' },
+  saboteur: { name: 'Saboteur', icon: '💣', track: 'politics', help: 'Every player with more points than you discards half their cards' },
+  spy: { name: 'Spy', icon: '🕵️', track: 'politics', help: 'Look at a player’s progress cards and take one' },
+  deserter: { name: 'Deserter', icon: '🏳️', track: 'politics', help: 'A player gives up a knight of their choice; you put one of the same strength on your roads' },
+  constitution: { name: 'Constitution', icon: '📜', track: 'politics', help: '1 victory point (counted at once)' },
+  merchant: { name: 'Merchant', icon: '🧳', track: 'trade', help: 'Place the merchant on a hex you have a settlement or city on: its resource trades 2:1 and the piece is worth a point, until another Merchant is played' },
+  commercialHarbor: { name: 'Commercial harbor', icon: '⚓', track: 'trade', help: 'Offer a resource to every player: each who has a commodity must swap one of their choice for it' },
+  merchantFleet: { name: 'Merchant fleet', icon: '⛵', track: 'trade', help: 'Trade one card type 2:1 with the bank as often as you like this turn' },
+  masterMerchant: { name: 'Master merchant', icon: '🤝', track: 'trade', help: 'Look at a player with more points than you and take 2 cards of your choice' },
+  tradeMonopoly: { name: 'Trade monopoly', icon: '🏦', track: 'trade', help: 'Name a commodity: every other player gives you 1 of it' },
+  resourceMonopoly: { name: 'Resource monopoly', icon: '💰', track: 'trade', help: 'Name a resource: every other player gives you up to 2 of it' },
+};
+export const KNIGHT_NAME = ['', 'Basic knight', 'Strong knight', 'Mighty knight'];
 /** Time left as m:ss (never negative). */
 export const fmtLeft = (ms: number) => {
   const s = Math.max(0, Math.ceil(ms / 1000));
@@ -41,7 +78,7 @@ export const COLOR_HEX: Record<string, string> = {
 };
 
 export function bundleText(r: Res): string {
-  const parts = RESOURCE_ORDER.filter((k) => r[k]).map((k) => `${r[k]} ${RES_ICON[k]}`);
+  const parts = CARD_ORDER.filter((k) => r[k]).map((k) => `${r[k]} ${RES_ICON[k]}`);
   return parts.length ? parts.join(' ') : 'nothing';
 }
 
@@ -77,6 +114,71 @@ export function describeEvent(e: GameEvent, name: (id: string) => string): strin
       return `${name(e.player)} discarded ${e.resources ? bundleText(e.resources) : `${e.count} cards`}`;
     case 'RobberMoved':
       return `${name(e.player)} moved the robber`;
+    case 'PirateMoved':
+      return `${name(e.player)} sent the pirate to a new spot`;
+    case 'ShipBuilt':
+      return `${name(e.player)} built a ship`;
+    case 'ShipMoved':
+      return `${name(e.player)} moved a ship`;
+    case 'GoldRequired':
+      return `Gold! ${Object.entries(e.pending).map(([id, n]) => `${name(id)} chooses ${n}`).join(', ')}`;
+    case 'CardsGained':
+      return `${name(e.player)} took ${bundleText(e.gains)} (${e.reason === 'gold' ? 'gold' : e.reason})`;
+    case 'HexDiscovered':
+      return `🌫 ${name(e.player)} lifted the fog: ${e.terrain === 'sea' ? 'open sea' : e.terrain === 'desert' ? 'a desert' : e.terrain === 'gold' ? 'a gold field' : `${RES_NAME[e.terrain as Card]} land`}${e.number ? ` (${e.number})` : ''}`;
+    case 'TreasureTaken':
+      return `💎 ${name(e.player)} found a treasure: ${{ any1: '1 resource of their choice', basic1: '1 grain, wool or brick', any2: '2 resources of their choice', build: '2 free roads or ships', dev: 'a development card' }[e.kind]}`;
+    case 'FreeBuilds':
+      return null;
+    case 'PendingAdded':
+    case 'PendingResolved':
+      return null;
+    case 'RoadRemoved':
+      return `${name(e.player)}'s ${e.ship ? 'ship' : 'road'} was removed`;
+    case 'NumbersSwapped':
+      return `${name(e.player)} swapped two number tokens`;
+    case 'MerchantPlaced':
+      return `🧳 ${name(e.player)} placed the merchant (+1 point)`;
+    case 'KnightPlaced':
+      return `${name(e.player)} set a knight down`;
+    case 'KnightRemoved':
+      return `${name(e.owner)} gave up a knight`;
+    case 'CityLost':
+      return `🔥 ${name(e.player)}'s city fell back to a settlement`;
+    case 'ProgressMoved':
+      return `${name(e.to)} took a progress card from ${name(e.from)}`;
+    case 'ProgressDiscarded':
+      return `${name(e.player)} discarded a progress card`;
+    case 'CardsTaken':
+      return e.cards ? `${name(e.to)} took ${bundleText(e.cards)} from ${name(e.from)}` : `${name(e.to)} took ${e.count} card${e.count === 1 ? '' : 's'} from ${name(e.from)}`;
+    case 'KnightHired':
+      return `${name(e.player)} hired a knight`;
+    case 'KnightActivated':
+      return `${name(e.player)} activated a knight`;
+    case 'KnightPromoted':
+      return `${name(e.player)} promoted a knight`;
+    case 'KnightMoved':
+      return `${name(e.player)} moved a knight`;
+    case 'KnightDisplaced':
+      return `${name(e.owner)}’s knight was pushed off its spot`;
+    case 'RobberChased':
+      return `${name(e.player)}’s knight chased the robber away`;
+    case 'WallBuilt':
+      return `${name(e.player)} built a city wall`;
+    case 'Improved':
+      return `${name(e.player)} improved ${TRACK_INFO[e.track].name} to level ${e.level}`;
+    case 'MetropolisChanged':
+      return `🏙 ${name(e.player)} now has the ${TRACK_INFO[e.track].name} metropolis (+2 points)`;
+    case 'BarbarianAdvanced':
+      return `⛵ The barbarians draw closer (${e.pos}/7)`;
+    case 'BarbarianAttack':
+      return e.won
+        ? `⚔ The barbarians attack (${e.strength}) and are beaten back by ${e.defence} knight strength${e.defenders.length ? `: ${e.defenders.map(name).join(', ')} is Defender of Catan (+1 point)` : ''}`
+        : `🔥 The barbarians attack (${e.strength}) against ${e.defence} knight strength and win${e.pillaged.length ? `: ${e.pillaged.map(name).join(', ')} lose${e.pillaged.length === 1 ? 's' : ''} a city` : ''}`;
+    case 'ProgressDrawn':
+      return e.card ? `${name(e.player)} drew a progress card: ${PROGRESS_INFO[e.card].name}` : `${name(e.player)} drew a ${TRACK_INFO[e.track].name} progress card`;
+    case 'ProgressPlayed':
+      return `${name(e.player)} played ${PROGRESS_INFO[e.card].name}`;
     case 'ResourceStolen':
       return e.resource
         ? `${name(e.to)} stole ${RES_ICON[e.resource]} from ${name(e.from)}`
@@ -84,7 +186,7 @@ export function describeEvent(e: GameEvent, name: (id: string) => string): strin
     case 'RoadBuilt':
       return `${name(e.player)} built a road`;
     case 'SettlementBuilt':
-      return `${name(e.player)} built a settlement`;
+      return `${name(e.player)} built a settlement${e.bonus ? ' on a new island (+1 point)' : ''}`;
     case 'CityBuilt':
       return `${name(e.player)} upgraded to a city`;
     case 'DevCardBought':

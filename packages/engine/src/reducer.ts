@@ -1,6 +1,10 @@
 import { produce, setAutoFreeze } from 'immer';
-import { addTo, fill, zero } from './resources.ts';
-import type { DevCard, GameEvent, GameState, PlayerState, Res } from './types.ts';
+import { addTo, newBank, total, zero } from './resources.ts';
+import { islandOfVertex } from './rules.ts';
+import { type DevCard, type GameEvent, type GameState, type PlayerState, type ProgressCard, type Res } from './types.ts';
+
+/** Progress cards that score a point the moment they are drawn. */
+export const VP_PROGRESS: ProgressCard[] = ['printer', 'constitution'];
 
 setAutoFreeze(false);
 
@@ -17,7 +21,7 @@ export function initialState(): GameState {
     robber: null,
     buildings: {},
     roads: {},
-    bank: fill(19),
+    bank: newBank(),
     devDeck: [],
     setup: null,
     turn: null,
@@ -26,6 +30,16 @@ export function initialState(): GameState {
     longestRoad: { player: null, length: 0 },
     largestArmy: { player: null, size: 0 },
     winner: null,
+    ships: {},
+    pirate: null,
+    knights: {},
+    walls: {},
+    barbarians: { pos: 0, attacks: 0 },
+    merchant: null,
+    treasures: {},
+    treasureSupply: [],
+    metropolis: { trade: null, politics: null, science: null },
+    progressDecks: { trade: [], politics: [], science: [] },
   };
 }
 
@@ -39,7 +53,11 @@ function newPlayer(e: Extract<GameEvent, { type: 'PlayerJoined' }>): PlayerState
     hand: zero(),
     dev: [],
     knightsPlayed: 0,
-    pieces: { road: 15, settlement: 5, city: 4 },
+    pieces: { road: 15, settlement: 5, city: 4, ship: 15, wall: 3 },
+    islands: [],
+    bonusVp: 0,
+    improvements: { trade: 0, politics: 0, science: 0 },
+    progress: [],
   };
 }
 
@@ -76,6 +94,7 @@ export function applyEvent(state: GameState, e: GameEvent): GameState {
         if (e.victoryPoints !== undefined) s.settings.victoryPoints = e.victoryPoints;
         if (e.map !== undefined) s.settings.map = e.map;
         if (e.turnSeconds !== undefined) s.settings.turnSeconds = e.turnSeconds;
+        if (e.expansions !== undefined) s.settings.expansions = [...e.expansions];
         break;
       }
       case 'PlayerJoined':
@@ -106,6 +125,10 @@ export function applyEvent(state: GameState, e: GameEvent): GameState {
         s.ports = e.ports;
         s.robber = e.robber;
         s.devDeck = e.devDeck ?? [];
+        s.pirate = e.pirate ?? null;
+        if (e.progressDecks) s.progressDecks = e.progressDecks;
+        s.treasures = e.treasures ?? {};
+        s.treasureSupply = e.treasureSupply ?? [];
         s.players = e.order.map((id) => s.players.find((p) => p.id === id)!).filter(Boolean);
         s.setup = {
           order: [...e.order, ...[...e.order].reverse()],
@@ -143,10 +166,18 @@ export function applyEvent(state: GameState, e: GameEvent): GameState {
         s.trades = [];
         break;
       case 'StepChanged':
-        if (s.turn) s.turn.step = e.step;
+        if (s.turn) {
+          s.turn.step = e.step;
+          s.turn.rollPending = undefined;
+          if (e.step === 'main' || e.step === 'roll') s.turn.bishop = false;
+          if (e.step !== 'roadBuilding') s.turn.freeKind = undefined;
+        }
         break;
       case 'DiceRolled':
-        if (s.turn) s.turn.rolled = true;
+        if (s.turn) {
+          s.turn.rolled = true;
+          if (e.event) s.turn.event = e.event;
+        }
         break;
       case 'ResourcesProduced':
         for (const [pid, gain] of Object.entries(e.gains)) {
@@ -159,9 +190,60 @@ export function applyEvent(state: GameState, e: GameEvent): GameState {
       case 'DiscardRequired':
         if (s.turn) {
           s.turn.discards = { ...e.pending };
+          s.turn.afterDiscard = e.then;
           s.turn.step = 'discard';
         }
         break;
+      case 'GoldRequired':
+        if (s.turn) {
+          s.turn.gold = { ...e.pending };
+          if (s.turn.step !== 'gold') s.turn.after = e.then ?? 'main';
+          s.turn.step = 'gold';
+        }
+        break;
+      case 'PendingAdded':
+        if (s.turn) {
+          s.turn.pending = [...(s.turn.pending ?? []), ...e.pending];
+          if (e.roll !== undefined) s.turn.rollPending = e.roll;
+          if (s.turn.step !== 'choice') s.turn.after = e.then ?? s.turn.step;
+          s.turn.step = 'choice';
+        }
+        break;
+      case 'PendingResolved':
+        if (s.turn?.pending) s.turn.pending.shift();
+        break;
+      case 'HexDiscovered': {
+        const t = s.tiles.find((x) => x.id === e.hex);
+        if (t) t.hidden = false;
+        break;
+      }
+      case 'TreasureTaken':
+        if (e.vertex) delete s.treasures[e.vertex];
+        else s.treasureSupply.shift();
+        break;
+      case 'FreeBuilds':
+        // free roads or ships to place; the decide step switches to placing them once nothing else is waiting
+        if (s.turn) {
+          s.turn.freeRoads = (s.turn.step === 'roadBuilding' || s.turn.freeRoads > 0 ? s.turn.freeRoads : 0) + e.count;
+          s.turn.freeKind = e.kind;
+        }
+        break;
+      case 'CardsGained': {
+        const p = P(e.player);
+        if (p) addTo(p.hand, e.gains);
+        addTo(s.bank, e.gains, -1);
+        if (e.reason === 'gold' && s.turn?.gold) delete s.turn.gold[e.player];
+        break;
+      }
+      case 'CardsTaken': {
+        const a = P(e.from);
+        const b = P(e.to);
+        if (a && b && e.cards) {
+          addTo(a.hand, e.cards, -1);
+          addTo(b.hand, e.cards);
+        }
+        break;
+      }
       case 'Discarded': {
         const p = P(e.player);
         if (p && e.resources) {
@@ -173,6 +255,11 @@ export function applyEvent(state: GameState, e: GameEvent): GameState {
       }
       case 'RobberMoved':
         s.robber = e.hex;
+        if (s.turn) s.turn.stealHex = e.hex;
+        break;
+      case 'PirateMoved':
+        s.pirate = e.hex;
+        if (s.turn) s.turn.stealHex = e.hex;
         break;
       case 'ResourceStolen': {
         const from = P(e.from);
@@ -194,7 +281,12 @@ export function applyEvent(state: GameState, e: GameEvent): GameState {
       case 'SettlementBuilt': {
         const p = P(e.player);
         s.buildings[e.vertex] = { owner: e.player, kind: 'settlement' };
-        if (p) p.pieces.settlement -= 1;
+        if (p) {
+          p.pieces.settlement -= 1;
+          const island = islandOfVertex(s, e.vertex);
+          if (island && !p.islands.includes(island)) p.islands.push(island);
+          if (e.bonus) p.bonusVp += 1;
+        }
         pay(s, e.player, e.paid);
         if (s.phase === 'setup' && s.setup) s.setup.lastSettlement = e.vertex;
         break;
@@ -207,6 +299,172 @@ export function applyEvent(state: GameState, e: GameEvent): GameState {
           p.pieces.settlement += 1;
         }
         pay(s, e.player, e.paid);
+        if (s.turn?.cityDiscount && total(e.paid) > 0) s.turn.cityDiscount = false;
+        break;
+      }
+      case 'ShipBuilt': {
+        const p = P(e.player);
+        s.ships[e.edge] = e.player;
+        if (p) p.pieces.ship -= 1;
+        pay(s, e.player, e.paid);
+        if (s.turn) (s.turn.shipsBuilt ??= []).push(e.edge);
+        if (s.turn?.step === 'roadBuilding') s.turn.freeRoads -= 1;
+        break;
+      }
+      case 'RoadRemoved': {
+        const p = P(e.player);
+        if (e.ship) delete s.ships[e.edge];
+        else delete s.roads[e.edge];
+        if (p) p.pieces[e.ship ? 'ship' : 'road'] += 1;
+        break;
+      }
+      case 'NumbersSwapped': {
+        const a = s.tiles.find((t) => t.id === e.a);
+        const b = s.tiles.find((t) => t.id === e.b);
+        if (a && b) [a.number, b.number] = [b.number, a.number];
+        break;
+      }
+      case 'MerchantPlaced':
+        s.merchant = { hex: e.hex, player: e.player };
+        break;
+      case 'KnightPlaced':
+        s.knights[e.vertex] = { owner: e.player, level: e.level, active: e.active };
+        break;
+      case 'KnightRemoved':
+        delete s.knights[e.vertex];
+        break;
+      case 'CityLost': {
+        const b = s.buildings[e.vertex];
+        const p = P(e.player);
+        if (b && b.kind === 'city') {
+          b.kind = 'settlement';
+          if (p) {
+            p.pieces.city += 1;
+            p.pieces.settlement -= 1;
+          }
+        }
+        if (s.walls[e.vertex]) {
+          delete s.walls[e.vertex];
+          if (p) p.pieces.wall += 1;
+        }
+        break;
+      }
+      case 'ProgressMoved': {
+        const a = P(e.from);
+        const b = P(e.to);
+        if (a && b && e.card) {
+          const i = a.progress.findIndex((c) => c.card === e.card);
+          if (i >= 0) b.progress.push(...a.progress.splice(i, 1));
+        }
+        break;
+      }
+      case 'ProgressDiscarded': {
+        const p = P(e.player);
+        if (p) {
+          const i = p.progress.findIndex((c) => c.card === e.card);
+          if (i >= 0) p.progress.splice(i, 1);
+        }
+        break;
+      }
+      case 'ShipMoved':
+        s.ships[e.to] = e.player;
+        delete s.ships[e.from];
+        if (s.turn) s.turn.shipMoved = true;
+        break;
+      case 'KnightHired': {
+        s.knights[e.vertex] = { owner: e.player, level: 1, active: false };
+        pay(s, e.player, e.paid);
+        break;
+      }
+      case 'KnightActivated': {
+        if (s.knights[e.vertex]) s.knights[e.vertex].active = true;
+        pay(s, e.player, e.paid);
+        break;
+      }
+      case 'KnightPromoted': {
+        const k = s.knights[e.vertex];
+        if (k && k.level < 3) k.level = (k.level + 1) as 2 | 3;
+        if (total(e.paid) === 0 && s.turn?.freePromotions) s.turn.freePromotions -= 1;
+        pay(s, e.player, e.paid);
+        break;
+      }
+      case 'KnightMoved': {
+        const k = s.knights[e.from];
+        if (k) {
+          delete s.knights[e.from];
+          s.knights[e.to] = { ...k, active: false };
+        }
+        if (s.turn) (s.turn.knightsUsed ??= []).push(e.to);
+        break;
+      }
+      case 'KnightDisplaced':
+        delete s.knights[e.from];
+        break;
+      case 'RobberChased':
+        if (s.knights[e.vertex]) s.knights[e.vertex].active = false;
+        if (s.turn) (s.turn.knightsUsed ??= []).push(e.vertex);
+        break;
+      case 'WallBuilt': {
+        const p = P(e.player);
+        s.walls[e.vertex] = true;
+        if (p) p.pieces.wall -= 1;
+        pay(s, e.player, e.paid);
+        if (s.turn?.freeWall && total(e.paid) === 0) s.turn.freeWall = false;
+        break;
+      }
+      case 'Improved': {
+        const p = P(e.player);
+        if (p) p.improvements[e.track] = e.level;
+        pay(s, e.player, e.paid);
+        if (s.turn?.improveDiscount) s.turn.improveDiscount = false;
+        break;
+      }
+      case 'MetropolisChanged':
+        s.metropolis[e.track] = { player: e.player, vertex: e.vertex };
+        break;
+      case 'BarbarianAdvanced':
+        s.barbarians.pos = e.pos;
+        break;
+      case 'BarbarianAttack': {
+        s.barbarians.pos = 0;
+        s.barbarians.attacks += 1;
+        for (const k of Object.values(s.knights)) k.active = false;
+        if (e.won) for (const id of e.defenders) {
+          const p = P(id);
+          if (p) p.bonusVp += 1;
+        }
+        break;
+      }
+      case 'ProgressDrawn': {
+        const p = P(e.player);
+        const card = e.card ?? s.progressDecks[e.track][0];
+        s.progressDecks[e.track].shift();
+        if (p && card) {
+          if (VP_PROGRESS.includes(card)) p.bonusVp += 1;
+          else p.progress.push({ card, turn: s.turn?.number ?? 0 });
+        }
+        break;
+      }
+      case 'ProgressPlayed': {
+        const p = P(e.player);
+        if (p) {
+          const i = p.progress.findIndex((c) => c.card === e.card);
+          if (i >= 0) p.progress.splice(i, 1);
+        }
+        const t = s.turn;
+        if (!t) break;
+        if (e.card === 'medicine') t.cityDiscount = true;
+        if (e.card === 'crane') t.improveDiscount = true;
+        if (e.card === 'smith') t.freePromotions = 2;
+        if (e.card === 'merchantFleet') t.fleet = e.resource ?? null;
+        if (e.card === 'bishop') t.bishop = true;
+        if (e.card === 'buildRoads') {
+          t.freeRoads = e.roads ?? 2;
+          t.step = 'roadBuilding';
+        }
+        if (e.card === 'alchemist') t.fixedDice = e.dice;
+        if (e.card === 'engineer') t.freeWall = true;
+        if (e.card === 'warlord') for (const k of Object.values(s.knights)) if (k.owner === e.player) k.active = true;
         break;
       }
       case 'DevCardBought': {

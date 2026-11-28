@@ -1,7 +1,13 @@
 export const RESOURCES = ['wood', 'brick', 'sheep', 'wheat', 'ore'] as const;
 export type Resource = (typeof RESOURCES)[number];
-export type Resources = Record<Resource, number>;
-/** Sparse resource bundle used in events/commands. */
+/** Cities & Knights: cities on forest, pasture and mountains also yield these. */
+export const COMMODITIES = ['cloth', 'coin', 'paper'] as const;
+export type Commodity = (typeof COMMODITIES)[number];
+/** Everything a hand can hold. */
+export const CARDS = [...RESOURCES, ...COMMODITIES] as const;
+export type Card = Resource | Commodity;
+export type Resources = Record<Card, number>;
+/** Sparse card bundle used in events/commands. */
 export type Res = Partial<Resources>;
 
 export type PlayerId = string;
@@ -10,7 +16,37 @@ export type VertexId = string;
 export type EdgeId = string;
 
 export type DevCard = 'knight' | 'victoryPoint' | 'roadBuilding' | 'yearOfPlenty' | 'monopoly';
-export type Terrain = Resource | 'desert';
+/** `sea` and `gold` only appear on Seafarers maps (gold pays out any resource of the owner's choice). */
+export type Terrain = Resource | 'desert' | 'sea' | 'gold' | 'fog';
+
+export const EXPANSIONS = ['seafarers', 'citiesKnights'] as const;
+export type Expansion = (typeof EXPANSIONS)[number];
+
+/** City improvement tracks: each is paid with one commodity. */
+export const TRACKS = ['trade', 'politics', 'science'] as const;
+export type Track = (typeof TRACKS)[number];
+export const TRACK_COMMODITY: Record<Track, Commodity> = { trade: 'cloth', politics: 'coin', science: 'paper' };
+
+export type KnightLevel = 1 | 2 | 3;
+export interface Knight {
+  owner: PlayerId;
+  level: KnightLevel;
+  active: boolean;
+}
+
+export type ProgressCard =
+  // science
+  | 'alchemist' | 'crane' | 'mining' | 'irrigation' | 'printer' | 'inventor' | 'engineer' | 'medicine' | 'smith' | 'buildRoads'
+  // politics
+  | 'bishop' | 'diplomat' | 'warlord' | 'wedding' | 'intrigue' | 'saboteur' | 'spy' | 'deserter' | 'constitution'
+  // trade
+  | 'merchant' | 'commercialHarbor' | 'merchantFleet' | 'masterMerchant' | 'tradeMonopoly' | 'resourceMonopoly';
+
+/** Treasure tokens of The Treasure Islands. */
+export type TreasureKind = 'any1' | 'basic1' | 'any2' | 'build' | 'dev';
+/** Faces of the Cities & Knights event die: a barbarian ship, or a gate of one track. */
+export type EventDie = 'ship' | Track;
+
 export type PlayerKind = 'human' | 'bot' | 'external';
 
 export interface Tile {
@@ -19,13 +55,29 @@ export interface Tile {
   r: number;
   terrain: Terrain;
   number: number | null;
+  /** Seafarers (fog): not yet discovered. `terrain` and `number` hold the truth; clients only ever see `fog`. */
+  hidden?: boolean;
+  /** Seafarers: initial settlements must touch a start tile (when any exist). */
+  start?: boolean;
 }
 export interface Port {
   edge: EdgeId;
   type: Resource | 'any';
 }
 
-export type Step = 'roll' | 'discard' | 'robber' | 'steal' | 'roadBuilding' | 'main';
+export type Step = 'roll' | 'discard' | 'gold' | 'choice' | 'robber' | 'steal' | 'roadBuilding' | 'main';
+
+/** Something a player must decide before play goes on (Cities & Knights displacements, losses, card choices; treasure picks). */
+export type Pending =
+  | { kind: 'place'; player: PlayerId; level: KnightLevel; active: boolean }
+  | { kind: 'giveKnight'; player: PlayerId; to: PlayerId }
+  | { kind: 'loseCity'; player: PlayerId }
+  | { kind: 'progressPick'; player: PlayerId }
+  | { kind: 'progressOverflow'; player: PlayerId }
+  | { kind: 'giveCards'; player: PlayerId; to: PlayerId; count: number; commodityOnly?: boolean; offered?: Resource }
+  | { kind: 'spy'; player: PlayerId; victim: PlayerId }
+  | { kind: 'metropolis'; player: PlayerId; track: Track }
+  | { kind: 'pick'; player: PlayerId; count: number; allowed: Resource[] };
 export type Phase = 'lobby' | 'setup' | 'playing' | 'finished';
 
 export interface Settings {
@@ -39,13 +91,21 @@ export interface Settings {
   map?: string;
   /** Seconds a player gets for their turn; 0 = no limit. Default 60. */
   turnSeconds?: number;
+  /** Expansions in play (default none). */
+  expansions?: Expansion[];
 }
 
-export type SettingsPatch = Partial<Pick<Settings, 'discardLimit' | 'victoryPoints' | 'map' | 'turnSeconds'>>;
+export type SettingsPatch = Partial<Pick<Settings, 'discardLimit' | 'victoryPoints' | 'map' | 'turnSeconds' | 'expansions'>>;
 
 export interface DevCardInHand {
   card: DevCard;
   /** Turn number on which the card was bought; playable from the next turn on. */
+  turn: number;
+}
+
+export interface ProgressInHand {
+  card: ProgressCard;
+  /** Turn number on which it was drawn. */
   turn: number;
 }
 
@@ -59,7 +119,14 @@ export interface PlayerState {
   dev: DevCardInHand[];
   knightsPlayed: number;
   /** Pieces remaining in the player's supply. */
-  pieces: { road: number; settlement: number; city: number };
+  pieces: { road: number; settlement: number; city: number; ship: number; wall: number };
+  /** Seafarers: ids of the islands this player has settled (the first ones are their home). */
+  islands: string[];
+  /** Victory points from island bonuses, Defender of Catan, and revealed progress cards. */
+  bonusVp: number;
+  /** Cities & Knights: improvement level (0-5) on each track. */
+  improvements: Record<Track, number>;
+  progress: ProgressInHand[];
 }
 
 export interface TurnState {
@@ -70,6 +137,34 @@ export interface TurnState {
   devPlayed: boolean;
   discards: Record<PlayerId, number>;
   freeRoads: number;
+  /** Free pieces to place must be of this kind (Diplomat puts back what it removed). */
+  freeKind?: 'road' | 'ship';
+  /** Seafarers: players still owed a free resource of their choice, and how many. */
+  gold?: Record<PlayerId, number>;
+  /** Decisions waiting (the first is the active one) and the step to go back to once they are all made. */
+  pending?: Pending[];
+  after?: Step;
+  /** A roll whose resolution is waiting for the pending decisions (barbarians come first). */
+  rollPending?: number;
+  /** Alchemist: dice chosen before the roll. */
+  fixedDice?: [number, number];
+  /** Knights that already did their one action this turn (by the vertex they stand on). */
+  knightsUsed?: VertexId[];
+  /** Hex (land or sea) the last robber/pirate move landed on: whose cards may be stolen. */
+  stealHex?: HexId;
+  /** Where the turn goes once the discards are done (default: the robber step). */
+  afterDiscard?: Step;
+  shipMoved?: boolean;
+  /** Ships built this turn cannot be moved this turn. */
+  shipsBuilt?: EdgeId[];
+  /** Cities & Knights flags from progress cards. */
+  cityDiscount?: boolean;
+  improveDiscount?: boolean;
+  freePromotions?: number;
+  freeWall?: boolean;
+  bishop?: boolean;
+  fleet?: Card | null;
+  event?: EventDie;
 }
 
 export interface SetupState {
@@ -115,6 +210,20 @@ export interface GameState {
   longestRoad: { player: PlayerId | null; length: number };
   largestArmy: { player: PlayerId | null; size: number };
   winner: PlayerId | null;
+  /** Seafarers: ships (edges on the water). */
+  ships: Record<EdgeId, PlayerId>;
+  pirate: HexId | null;
+  /** Cities & Knights. */
+  knights: Record<VertexId, Knight>;
+  walls: Record<VertexId, true>;
+  barbarians: { pos: number; attacks: number };
+  /** Cities & Knights: the merchant piece (worth a point to its holder, who trades that hex's resource 2:1). */
+  merchant: { hex: HexId; player: PlayerId } | null;
+  /** The Treasure Islands: tokens on intersections (`hidden` to clients' eyes: only their positions show) and the face-down stack. */
+  treasures: Record<VertexId, TreasureKind>;
+  treasureSupply: TreasureKind[];
+  metropolis: Record<Track, { player: PlayerId; vertex: VertexId } | null>;
+  progressDecks: Record<Track, ProgressCard[]>;
 }
 
 // ---------------------------------------------------------------- commands
@@ -132,12 +241,46 @@ export type Command =
   | { type: 'Discard'; player: PlayerId; resources: Res }
   | { type: 'MoveRobber'; player: PlayerId; hex: HexId }
   | { type: 'StealFrom'; player: PlayerId; victim: PlayerId }
+  | { type: 'BuildShip'; player: PlayerId; edge: EdgeId }
+  | { type: 'MoveShip'; player: PlayerId; from: EdgeId; to: EdgeId }
+  | { type: 'ChooseGold'; player: PlayerId; resources: Res }
+  | { type: 'PlaceKnight'; player: PlayerId; vertex: VertexId }
+  | { type: 'GiveKnight'; player: PlayerId; vertex: VertexId }
+  | { type: 'LoseCity'; player: PlayerId; vertex: VertexId }
+  | { type: 'PickProgressDeck'; player: PlayerId; track: Track }
+  | { type: 'DiscardProgress'; player: PlayerId; card: ProgressCard }
+  | { type: 'GiveCards'; player: PlayerId; cards: Res }
+  | { type: 'TakeProgress'; player: PlayerId; card: ProgressCard }
+  | { type: 'ChooseMetropolis'; player: PlayerId; vertex: VertexId }
+  | { type: 'HireKnight'; player: PlayerId; vertex: VertexId }
+  | { type: 'ActivateKnight'; player: PlayerId; vertex: VertexId }
+  | { type: 'PromoteKnight'; player: PlayerId; vertex: VertexId }
+  | { type: 'MoveKnight'; player: PlayerId; from: VertexId; to: VertexId }
+  | { type: 'ChaseRobber'; player: PlayerId; vertex: VertexId }
+  | { type: 'BuildWall'; player: PlayerId; vertex: VertexId }
+  | { type: 'Improve'; player: PlayerId; track: Track }
+  | {
+      type: 'PlayProgress';
+      player: PlayerId;
+      card: ProgressCard;
+      resource?: Card;
+      victim?: PlayerId;
+      /** masterMerchant: the two cards taken */
+      cards?: Res;
+      /** inventor: the two hexes; merchant: [hex] */
+      hexes?: HexId[];
+      /** diplomat: an edge; engineer: a city */
+      edge?: EdgeId;
+      vertex?: VertexId;
+      /** alchemist: the two dice */
+      dice?: [number, number];
+    }
   | { type: 'BuyDevCard'; player: PlayerId }
   | { type: 'PlayKnight'; player: PlayerId }
   | { type: 'PlayRoadBuilding'; player: PlayerId }
   | { type: 'PlayYearOfPlenty'; player: PlayerId; resources: [Resource, Resource] }
   | { type: 'PlayMonopoly'; player: PlayerId; resource: Resource }
-  | { type: 'BankTrade'; player: PlayerId; give: Resource; get: Resource }
+  | { type: 'BankTrade'; player: PlayerId; give: Card; get: Card }
   | { type: 'ProposeTrade'; player: PlayerId; give: Res; get: Res; to?: PlayerId[] }
   | { type: 'RespondTrade'; player: PlayerId; tradeId: number; accept: boolean }
   | { type: 'ConfirmTrade'; player: PlayerId; tradeId: number; with: PlayerId }
@@ -150,6 +293,8 @@ export type CommandType = Command['type'];
 /** Commands that cannot be enumerated; the client fills in the parameters. */
 export type ParamSpec =
   | { type: 'Discard'; count: number }
+  | { type: 'ChooseGold'; count: number; allowed?: Resource[] }
+  | { type: 'Inventor'; hexes: HexId[] }
   | { type: 'ProposeTrade' };
 
 export interface LegalActions {
@@ -166,7 +311,18 @@ export type GameEvent =
   | { type: 'PlayerLeft'; player: PlayerId }
   | { type: 'PlayerControllerChanged'; player: PlayerId; kind: PlayerKind; strategy?: string }
   | { type: 'RuleToggled'; rule: string; enabled: boolean }
-  | { type: 'GameStarted'; tiles: Tile[]; ports: Port[]; robber: HexId; devDeck?: DevCard[]; order: PlayerId[] }
+  | {
+      type: 'GameStarted';
+      tiles: Tile[];
+      ports: Port[];
+      robber: HexId;
+      pirate?: HexId | null;
+      treasures?: Record<VertexId, TreasureKind>;
+      treasureSupply?: TreasureKind[];
+      devDeck?: DevCard[];
+      progressDecks?: Record<Track, ProgressCard[]>;
+      order: PlayerId[];
+    }
   | { type: 'SetupStepStarted'; player: PlayerId; expect: 'settlement' | 'road'; index: number }
   | { type: 'SetupFinished' }
   | { type: 'TurnStarted'; player: PlayerId; number: number }
@@ -174,14 +330,60 @@ export type GameEvent =
   /** The server ran out the player's clock and played for them (no state change). */
   | { type: 'TurnTimedOut'; player: PlayerId }
   | { type: 'StepChanged'; step: Step }
-  | { type: 'DiceRolled'; player: PlayerId; d1: number; d2: number }
+  | { type: 'DiceRolled'; player: PlayerId; d1: number; d2: number; event?: EventDie }
   | { type: 'ResourcesProduced'; reason: 'roll' | 'setup'; gains: Record<PlayerId, Res>; hexes?: HexId[] }
-  | { type: 'DiscardRequired'; pending: Record<PlayerId, number> }
+  | { type: 'DiscardRequired'; pending: Record<PlayerId, number>; then?: Step }
+  | { type: 'GoldRequired'; pending: Record<PlayerId, number>; then?: Step }
+  /** Cards from the bank to a player (gold, treasure, aqueduct, progress cards). */
+  | { type: 'CardsGained'; player: PlayerId; gains: Res; reason: 'gold' | 'aqueduct' | 'irrigation' | 'mining' | 'discovery' | 'treasure' }
+  /** A fogged hex was uncovered by a ship or road (the truth is public from now on). */
+  | { type: 'HexDiscovered'; player: PlayerId; hex: HexId; terrain: Terrain; number: number | null }
+  /** A treasure token was claimed (from the board at `vertex`, or drawn from the stack when `vertex` is absent). */
+  | { type: 'TreasureTaken'; player: PlayerId; kind: TreasureKind; vertex?: VertexId }
+  | { type: 'FreeBuilds'; player: PlayerId; count: number; kind?: 'road' | 'ship' }
+  | { type: 'PendingAdded'; pending: Pending[]; then?: Step; roll?: number }
+  | { type: 'PendingResolved' }
+  /** Cards moving between two players (monopolies, wedding, master merchant). */
+  | { type: 'CardsTaken'; from: PlayerId; to: PlayerId; cards?: Res; count: number }
+  | { type: 'PirateMoved'; player: PlayerId; hex: HexId }
+  | { type: 'ShipBuilt'; player: PlayerId; edge: EdgeId; paid: Res }
+  | { type: 'ShipMoved'; player: PlayerId; from: EdgeId; to: EdgeId }
+  | { type: 'RoadRemoved'; player: PlayerId; edge: EdgeId; ship: boolean }
+  | { type: 'NumbersSwapped'; player: PlayerId; a: HexId; b: HexId }
+  | { type: 'MerchantPlaced'; player: PlayerId; hex: HexId }
+  | { type: 'KnightPlaced'; player: PlayerId; vertex: VertexId; level: KnightLevel; active: boolean }
+  | { type: 'KnightRemoved'; owner: PlayerId; vertex: VertexId }
+  | { type: 'CityLost'; player: PlayerId; vertex: VertexId }
+  | { type: 'ProgressMoved'; from: PlayerId; to: PlayerId; card?: ProgressCard }
+  | { type: 'ProgressDiscarded'; player: PlayerId; card: ProgressCard }
+  | { type: 'KnightHired'; player: PlayerId; vertex: VertexId; paid: Res }
+  | { type: 'KnightActivated'; player: PlayerId; vertex: VertexId; paid: Res }
+  | { type: 'KnightPromoted'; player: PlayerId; vertex: VertexId; paid: Res }
+  | { type: 'KnightMoved'; player: PlayerId; from: VertexId; to: VertexId }
+  /** A knight pushed off its vertex by a stronger one; its owner then places it again (a `place` decision) or loses it. */
+  | { type: 'KnightDisplaced'; owner: PlayerId; from: VertexId; level: KnightLevel; active: boolean }
+  | { type: 'RobberChased'; player: PlayerId; vertex: VertexId }
+  | { type: 'WallBuilt'; player: PlayerId; vertex: VertexId; paid: Res }
+  | { type: 'Improved'; player: PlayerId; track: Track; level: number; paid: Res }
+  | { type: 'MetropolisChanged'; track: Track; player: PlayerId; vertex: VertexId }
+  | { type: 'BarbarianAdvanced'; pos: number }
+  | {
+      type: 'BarbarianAttack';
+      strength: number;
+      defence: number;
+      won: boolean;
+      /** Players awarded a Defender of Catan point (when the barbarians are beaten and one player's knights led alone). */
+      defenders: PlayerId[];
+      /** Players who must give up a city (each chooses which; see `CityLost`). */
+      pillaged: PlayerId[];
+    }
+  | { type: 'ProgressDrawn'; player: PlayerId; track: Track; card?: ProgressCard }
+  | { type: 'ProgressPlayed'; player: PlayerId; card: ProgressCard; resource?: Card; roads?: number; dice?: [number, number] }
   | { type: 'Discarded'; player: PlayerId; count: number; resources?: Res }
   | { type: 'RobberMoved'; player: PlayerId; hex: HexId }
-  | { type: 'ResourceStolen'; from: PlayerId; to: PlayerId; resource?: Resource }
+  | { type: 'ResourceStolen'; from: PlayerId; to: PlayerId; resource?: Card }
   | { type: 'RoadBuilt'; player: PlayerId; edge: EdgeId; paid: Res }
-  | { type: 'SettlementBuilt'; player: PlayerId; vertex: VertexId; paid: Res }
+  | { type: 'SettlementBuilt'; player: PlayerId; vertex: VertexId; paid: Res; /** Seafarers: first settlement on a new island */ bonus?: boolean }
   | { type: 'CityBuilt'; player: PlayerId; vertex: VertexId; paid: Res }
   | { type: 'DevCardBought'; player: PlayerId; card?: DevCard; paid: Res }
   | { type: 'KnightPlayed'; player: PlayerId }

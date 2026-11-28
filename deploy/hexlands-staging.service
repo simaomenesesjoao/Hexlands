@@ -1,0 +1,35 @@
+# Staging game server. SETUP.md step 5 copies it to /etc/systemd/system/hexlands-staging.service
+[Unit]
+Description=Hexlands game server (staging)
+After=network.target
+
+[Service]
+User=hexlands_staging
+Group=hexlands_staging
+WorkingDirectory=/opt/hexlands/deploy/live/staging
+Environment=PORT=3001 HOST=127.0.0.1 DATA_DIR=/opt/hexlands/data/staging NODE_ENV=production
+ExecStart=/opt/hexlands/deploy/live/staging/node_modules/.bin/tsx packages/server/src/main.ts
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=15
+UMask=0077
+
+# sandbox: the game can only write to its own data folder
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/opt/hexlands/data/staging
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+MemoryMax=512M
+TasksMax=200
+
+[Install]
+WantedBy=multi-user.target

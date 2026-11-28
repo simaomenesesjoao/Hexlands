@@ -149,7 +149,7 @@ Dev card names are `knight`, `victoryPoint`, `roadBuilding`, `yearOfPlenty` and 
 | `StartGame` | | host, lobby, at least 2 players |
 | `LeaveGame` | | any time. In a started game a bot takes your seat. |
 | `SetRule` | `rule`, `enabled` | host, any time |
-| `SetSettings` | any of `discardLimit` (4-20), `victoryPoints` (5-15), `turnSeconds` (0 or 15-600), `map` (`classic`, `atoll`, `longlands`) | host, lobby only |
+| `SetSettings` | any of `discardLimit` (4-20), `victoryPoints` (5-15), `turnSeconds` (0 or 15-600), `map` (`classic`, `atoll`, `longlands`, `treasure-islands`: The Treasure Islands), `expansions` (a list of `seafarers`, `citiesKnights`; the Treasure Islands map needs `seafarers`) | host, lobby only |
 | `BuildSettlement` | `vertex` | setup or your main phase |
 | `BuildRoad` | `edge` | setup, main phase, or road building |
 | `BuildCity` | `vertex` | main phase |
@@ -157,6 +157,21 @@ Dev card names are `knight`, `victoryPoint`, `roadBuilding`, `yearOfPlenty` and 
 | `Discard` | `resources:{wood?,brick?,sheep?,wheat?,ore?}` | after a 7, if you hold more than the limit |
 | `MoveRobber` | `hex` | after a 7 or a knight |
 | `StealFrom` | `victim` | when several players can be robbed |
+| `BuildShip` | `edge` | Seafarers: main phase, or road building |
+| `MoveShip` | `from`, `to` | Seafarers: main phase, one ship per turn |
+| `ChooseGold` | `resources` | Seafarers: when `turn.gold` says you are owed some (gold fields, aqueduct) |
+| `HireKnight` / `ActivateKnight` / `PromoteKnight` | `vertex` | Cities & Knights: main phase |
+| `MoveKnight` | `from`, `to` | Cities & Knights: main phase, active knight |
+| `ChaseRobber` | `vertex` | Cities & Knights: an active knight next to the robber |
+| `BuildWall` | `vertex` | Cities & Knights: one of your cities |
+| `Improve` | `track` (`trade`, `politics`, `science`) | Cities & Knights: main phase, needs a city |
+| `PlaceKnight` / `GiveKnight` | `vertex` | Cities & Knights: when `turn.pending` asks you (a displaced knight, the Deserter) |
+| `LoseCity` / `ChooseMetropolis` | `vertex` | Cities & Knights: when `turn.pending` asks you |
+| `PickProgressDeck` | `track` | a progress card of your choice (tied barbarian defenders, a treasure) |
+| `DiscardProgress` | `card` | a fifth progress card |
+| `GiveCards` | `cards` | Wedding / Commercial Harbor: the cards you choose to give |
+| `TakeProgress` | `card` | Spy |
+| `PlayProgress` | `card`, plus `resource`, `victim`, `cards`, `hexes`, `edge`, `vertex` or `dice` as the card needs | Cities & Knights: main phase |
 | `BuyDevCard` | | main phase |
 | `PlayKnight`, `PlayRoadBuilding` | | before rolling or in the main phase |
 | `PlayYearOfPlenty` | `resources:[r1,r2]` | |

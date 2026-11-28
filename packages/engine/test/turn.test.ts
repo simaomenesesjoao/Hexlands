@@ -17,7 +17,7 @@ function expectedGains(s: GameState, n: number): Record<string, Partial<Resource
   const t = topo(s);
   const out: Record<string, Partial<Resources>> = {};
   for (const tile of s.tiles) {
-    if (tile.number !== n || tile.terrain === 'desert' || s.robber === tile.id) continue;
+    if (tile.number !== n || tile.terrain === 'desert' || tile.terrain === 'sea' || tile.terrain === 'fog' || tile.terrain === 'gold' || s.robber === tile.id) continue;
     for (const v of t.hexVertices[tile.id]) {
       const b = s.buildings[v];
       if (!b) continue;

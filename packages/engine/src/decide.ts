@@ -1,16 +1,23 @@
-import { MAPS, generateBoard, generateDevDeck } from './board.ts';
+import { MAPS, generateBoard, generateDevDeck, generateProgressDecks } from './board.ts';
+import { afterPlacing, handleExt, placementsLeft, resolveEvent } from './decide-ext.ts';
 import { applyEvent } from './reducer.ts';
 import { COST, canAfford, compact, isValidBundle, total } from './resources.ts';
 import { pick, shuffle, type Rng } from './rng.ts';
 import {
   KNOWN_RULES,
   bankRatio,
+  citiesKnights,
   cityError,
+  edgeSurface,
+  discardLimitFor,
+  islandOfVertex,
   longestRoadLength,
   playableDev,
   player,
   roadError,
+  seafarers,
   settlementError,
+  tileOf,
   topo,
   totalVictoryPoints,
   validEdges,
@@ -19,20 +26,25 @@ import {
   DISCARD_LIMIT_RANGE,
   TURN_SECONDS_RANGE,
   VICTORY_POINTS_RANGE,
-  discardLimitOf,
   MAX_OPEN_TRADES,
   minPlayersOf,
 } from './rules.ts';
+import { Work, Reject, fail, hooks, me, requireTurn, resumeStep, cancelTrade } from './work.ts';
 import {
+  CARDS,
+  COMMODITIES,
+  EXPANSIONS,
   RESOURCES,
+  type Card,
   type Command,
+  type EventDie,
   type GameEvent,
   type GameState,
   type PlayerId,
   type Res,
+  type Pending,
   type Resource,
   type SettingsPatch,
-  type Step,
 } from './types.ts';
 
 export interface Ctx {
@@ -43,19 +55,6 @@ export type Decision =
   | { ok: false; error: string };
 
 export const COLORS = ['red', 'blue', 'orange', 'white', 'green', 'brown'];
-
-class Work {
-  events: GameEvent[] = [];
-  constructor(public state: GameState) {}
-  emit(e: GameEvent) {
-    this.events.push(e);
-    this.state = applyEvent(this.state, e);
-  }
-}
-class Reject extends Error {}
-const fail = (msg: string): never => {
-  throw new Reject(msg);
-};
 
 export function decide(state: GameState, cmd: Command, ctx: Ctx): Decision {
   const w = new Work(state);
@@ -71,45 +70,38 @@ export function decide(state: GameState, cmd: Command, ctx: Ctx): Decision {
 
 // ----------------------------------------------------------------- helpers
 
-function resumeStep(s: GameState): Step {
-  return s.turn?.rolled ? 'main' : 'roll';
-}
-function requireTurn(s: GameState, id: PlayerId, ...steps: Step[]) {
-  if (s.phase !== 'playing' || !s.turn) fail('game is not in progress');
-  if (s.turn!.player !== id) fail('not your turn');
-  if (!steps.includes(s.turn!.step)) fail(`not allowed during step "${s.turn!.step}"`);
-}
-function me(s: GameState, id: PlayerId) {
-  return player(s, id) ?? fail('unknown player');
-}
-/** Withdraws every open offer (turn flow changes make them stale). */
-function cancelTrade(w: Work) {
-  for (const t of w.state.trades) w.emit({ type: 'TradeCancelled', id: t.id });
-}
-
+/** What a city yields besides its resource under Cities & Knights. */
+const COMMODITY_OF: Partial<Record<string, Card>> = { wood: 'paper', sheep: 'cloth', ore: 'coin' };
 
 function productionFor(s: GameState, roll: number) {
   const t = topo(s);
-  const demand: Record<Resource, Record<PlayerId, number>> = {
-    wood: {},
-    brick: {},
-    sheep: {},
-    wheat: {},
-    ore: {},
-  };
+  const demand = Object.fromEntries(CARDS.map((c) => [c, {} as Record<PlayerId, number>])) as Record<Card, Record<PlayerId, number>>;
+  const gold: Record<PlayerId, number> = {};
   const hexes: string[] = [];
+  const ck = citiesKnights(s);
   for (const tile of s.tiles) {
-    if (tile.number !== roll || tile.terrain === 'desert' || s.robber === tile.id) continue;
+    if (tile.number !== roll || tile.terrain === 'desert' || tile.terrain === 'sea' || tile.terrain === 'fog' || tile.hidden || s.robber === tile.id) continue;
     hexes.push(tile.id);
     for (const v of t.hexVertices[tile.id]) {
       const b = s.buildings[v];
       if (!b) continue;
-      const d = demand[tile.terrain];
-      d[b.owner] = (d[b.owner] ?? 0) + (b.kind === 'city' ? 2 : 1);
+      const n = b.kind === 'city' ? 2 : 1;
+      if (tile.terrain === 'gold') {
+        gold[b.owner] = (gold[b.owner] ?? 0) + n;
+        continue;
+      }
+      const extra = ck && b.kind === 'city' ? COMMODITY_OF[tile.terrain] : undefined;
+      if (extra) {
+        // a city on forest, pasture or mountains: one resource and one commodity
+        demand[tile.terrain][b.owner] = (demand[tile.terrain][b.owner] ?? 0) + 1;
+        demand[extra][b.owner] = (demand[extra][b.owner] ?? 0) + 1;
+      } else {
+        demand[tile.terrain][b.owner] = (demand[tile.terrain][b.owner] ?? 0) + n;
+      }
     }
   }
   const gains: Record<PlayerId, Res> = {};
-  for (const r of RESOURCES) {
+  for (const r of CARDS) {
     const owed = demand[r];
     const ids = Object.keys(owed);
     if (ids.length === 0) continue;
@@ -121,15 +113,17 @@ function productionFor(s: GameState, roll: number) {
       if (s.bank[r] > 0) (gains[ids[0]] ??= {})[r] = s.bank[r];
     } // else: several claimants and not enough cards: nobody gets any
   }
-  return { gains, hexes };
+  return { gains, hexes, gold };
 }
 
 function setupProduction(s: GameState, id: PlayerId, vertex: string): Res {
   const t = topo(s);
   const gain: Res = {};
   for (const h of t.vertexHexes[vertex]) {
-    const tile = s.tiles.find((x) => x.id === h)!;
-    if (tile.terrain === 'desert') continue;
+    const tile = tileOf(s, h)!;
+    if (tile.terrain === 'desert' || tile.terrain === 'sea' || tile.terrain === 'fog' || tile.hidden) continue;
+    // gold fields pay out nothing at the start; everything else, one card each
+    if (tile.terrain === 'gold') continue;
     gain[tile.terrain] = (gain[tile.terrain] ?? 0) + 1;
   }
   // Respect the bank (cannot realistically run out in setup, but stay safe).
@@ -139,8 +133,13 @@ function setupProduction(s: GameState, id: PlayerId, vertex: string): Res {
 }
 
 function afterRobberMoved(w: Work, id: PlayerId, ctx: Ctx) {
-  const victims = victimsAt(w.state, w.state.robber!, id);
-  if (victims.length === 0) {
+  const hex = w.state.turn!.stealHex ?? w.state.robber!;
+  const victims = victimsAt(w.state, hex, id);
+  if (w.state.turn!.bishop) {
+    // Bishop: a card from every player next to the robber
+    for (const v of victims) steal(w, id, v, ctx);
+    w.emit({ type: 'StepChanged', step: resumeStep(w.state) });
+  } else if (victims.length === 0) {
     w.emit({ type: 'StepChanged', step: resumeStep(w.state) });
   } else if (victims.length === 1) {
     steal(w, id, victims[0], ctx);
@@ -151,18 +150,57 @@ function afterRobberMoved(w: Work, id: PlayerId, ctx: Ctx) {
 }
 function steal(w: Work, thief: PlayerId, victim: PlayerId, ctx: Ctx) {
   const v = player(w.state, victim)!;
-  const cards: Resource[] = [];
-  for (const r of RESOURCES) for (let i = 0; i < v.hand[r]; i++) cards.push(r);
+  const cards: Card[] = [];
+  for (const r of CARDS) for (let i = 0; i < v.hand[r]; i++) cards.push(r);
   w.emit({ type: 'ResourceStolen', from: victim, to: thief, resource: pick(cards, ctx.rng) });
 }
 
 function finishRoadPlacement(w: Work) {
   const s = w.state;
   if (s.turn!.step !== 'roadBuilding') return;
-  if (s.turn!.freeRoads <= 0 || validEdges(s, s.turn!.player, false).length === 0) {
+  if (s.turn!.freeRoads <= 0 || !placementsLeft(s, s.turn!.player)) {
     w.emit({ type: 'StepChanged', step: resumeStep(s) });
   }
 }
+
+/** What a roll does once the event die and its consequences are settled: a 7, or production (and gold). */
+function finishRoll(w: Work, ctx: Ctx, roll: number) {
+  const ck = citiesKnights(w.state);
+  if (roll === 7) {
+    // Cities & Knights: the robber sleeps until the barbarians have attacked once
+    if (ck && w.state.barbarians.attacks === 0) {
+      w.emit({ type: 'StepChanged', step: 'main' });
+      return;
+    }
+    const pending: Record<PlayerId, number> = {};
+    for (const p of w.state.players) {
+      const n = total(p.hand);
+      if (n > discardLimitFor(w.state, p.id)) pending[p.id] = Math.floor(n / 2);
+    }
+    if (Object.keys(pending).length > 0) w.emit({ type: 'DiscardRequired', pending });
+    else w.emit({ type: 'StepChanged', step: 'robber' });
+    return;
+  }
+  const { gains, hexes, gold } = productionFor(w.state, roll);
+  w.emit({ type: 'ResourcesProduced', reason: 'roll', gains, hexes });
+  // gold fields, and the aqueduct for anyone the dice skipped, pay out a free resource of the player's choice
+  const want: Record<PlayerId, number> = { ...gold };
+  for (const p of w.state.players) {
+    if ((p.improvements?.science ?? 0) >= 3 && !gains[p.id] && !want[p.id]) want[p.id] = 1;
+  }
+  let left = RESOURCES.reduce((a, r) => a + w.state.bank[r], 0);
+  const pending: Record<PlayerId, number> = {};
+  for (const p of w.state.players) {
+    const n = Math.min(want[p.id] ?? 0, left);
+    if (n > 0) {
+      pending[p.id] = n;
+      left -= n;
+    }
+  }
+  if (Object.keys(pending).length > 0) w.emit({ type: 'GoldRequired', pending, then: 'main' });
+  else w.emit({ type: 'StepChanged', step: 'main' });
+}
+hooks.finishRoll = finishRoll;
 
 // ---------------------------------------------------------------- handlers
 
@@ -217,9 +255,21 @@ function handle(w: Work, cmd: Command, ctx: Ctx) {
         const v = cmd.turnSeconds as unknown;
         patch.turnSeconds = v === 0 ? 0 : int(v, TURN_SECONDS_RANGE, 'turn time (0 for no limit, or seconds)');
       }
+      if (cmd.expansions !== undefined) {
+        const list = cmd.expansions as unknown;
+        if (!Array.isArray(list) || list.some((x) => !(EXPANSIONS as readonly string[]).includes(x))) fail(`expansions must be a list of: ${EXPANSIONS.join(', ')}`);
+        patch.expansions = EXPANSIONS.filter((x) => (list as string[]).includes(x));
+      }
       if (cmd.map !== undefined) {
         if (!MAPS.some((m) => m.id === cmd.map)) fail('unknown map');
         patch.map = cmd.map;
+      }
+      // a map that needs an expansion is only allowed while it is on; turning the expansion off resets the map
+      const expansionsAfter = patch.expansions ?? s.settings.expansions ?? [];
+      const mapAfter = MAPS.find((m) => m.id === (patch.map ?? s.settings.map ?? 'classic'));
+      if (mapAfter?.requires && !expansionsAfter.includes(mapAfter.requires)) {
+        if (cmd.map !== undefined) fail(`the ${mapAfter.name} map needs the ${mapAfter.requires} expansion`);
+        patch.map = 'classic';
       }
       if (Object.keys(patch).length === 0) fail('nothing to change');
       w.emit({ type: 'SettingsChanged', ...patch });
@@ -235,12 +285,17 @@ function handle(w: Work, cmd: Command, ctx: Ctx) {
         s.players.map((p) => p.id),
         ctx.rng,
       );
+      const ck = !!s.settings.expansions?.includes('citiesKnights');
       w.emit({
         type: 'GameStarted',
         tiles: board.tiles,
         ports: board.ports,
         robber: board.robber,
-        devDeck: generateDevDeck(ctx.rng),
+        ...(board.pirate ? { pirate: board.pirate } : {}),
+        ...(board.treasures ? { treasures: board.treasures, treasureSupply: board.treasureSupply } : {}),
+        // Cities & Knights replaces development cards with knights and progress cards
+        devDeck: ck ? [] : generateDevDeck(ctx.rng),
+        ...(ck ? { progressDecks: generateProgressDecks(ctx.rng) } : {}),
         order,
       });
       w.emit({ type: 'SetupStepStarted', player: order[0], expect: 'settlement', index: 0 });
@@ -256,35 +311,36 @@ function handle(w: Work, cmd: Command, ctx: Ctx) {
     case 'BuildSettlement':
       return buildSettlement(w, cmd.player, cmd.vertex);
     case 'BuildRoad':
-      return buildRoad(w, cmd.player, cmd.edge);
+      return buildRoad(w, cmd.player, cmd.edge, ctx);
     case 'BuildCity': {
       requireTurn(s, cmd.player, 'main');
       const p = me(s, cmd.player);
       const err = cityError(s, cmd.player, cmd.vertex);
       if (err) fail(err);
-      if (!canAfford(p.hand, COST.city)) fail('not enough resources');
-      w.emit({ type: 'CityBuilt', player: cmd.player, vertex: cmd.vertex, paid: COST.city });
+      const cost = s.turn!.cityDiscount ? COST.cityMedicine : COST.city;
+      if (!canAfford(p.hand, cost)) fail('not enough resources');
+      w.emit({ type: 'CityBuilt', player: cmd.player, vertex: cmd.vertex, paid: cost });
       return;
     }
     case 'RollDice': {
       requireTurn(s, cmd.player, 'roll');
-      const d1 = 1 + Math.floor(ctx.rng() * 6);
-      const d2 = 1 + Math.floor(ctx.rng() * 6);
-      w.emit({ type: 'DiceRolled', player: cmd.player, d1, d2 });
+      const fixed = s.turn!.fixedDice; // the Alchemist
+      const d1 = fixed ? fixed[0] : 1 + Math.floor(ctx.rng() * 6);
+      const d2 = fixed ? fixed[1] : 1 + Math.floor(ctx.rng() * 6);
+      const ck = citiesKnights(s);
+      const event: EventDie | undefined = ck ? (['ship', 'ship', 'ship', 'trade', 'politics', 'science'] as const)[Math.floor(ctx.rng() * 6)] : undefined;
+      w.emit({ type: 'DiceRolled', player: cmd.player, d1, d2, ...(event ? { event } : {}) });
       const roll = d1 + d2;
-      if (roll === 7) {
-        const pending: Record<PlayerId, number> = {};
-        for (const p of w.state.players) {
-          const n = total(p.hand);
-          if (n > discardLimitOf(w.state)) pending[p.id] = Math.floor(n / 2);
+      // the event die goes first: barbarians sail, or the gate hands out progress cards (red die decides who)
+      if (event) {
+        const queue: Pending[] = [];
+        resolveEvent(w, ctx, event, d2, queue);
+        if (queue.length > 0) {
+          w.emit({ type: 'PendingAdded', pending: queue, roll });
+          return;
         }
-        if (Object.keys(pending).length > 0) w.emit({ type: 'DiscardRequired', pending });
-        else w.emit({ type: 'StepChanged', step: 'robber' });
-      } else {
-        const { gains, hexes } = productionFor(w.state, roll);
-        w.emit({ type: 'ResourcesProduced', reason: 'roll', gains, hexes });
-        w.emit({ type: 'StepChanged', step: 'main' });
       }
+      finishRoll(w, ctx, roll);
       return;
     }
     case 'Discard': {
@@ -297,20 +353,28 @@ function handle(w: Work, cmd: Command, ctx: Ctx) {
       if (total(res) !== need) fail(`must discard exactly ${need} cards`);
       if (!canAfford(p.hand, res)) fail('you do not have those cards');
       w.emit({ type: 'Discarded', player: cmd.player, count: need, resources: compact(res) });
-      if (Object.keys(w.state.turn!.discards).length === 0) w.emit({ type: 'StepChanged', step: 'robber' });
+      if (Object.keys(w.state.turn!.discards).length === 0) w.emit({ type: 'StepChanged', step: w.state.turn!.afterDiscard ?? 'robber' });
       return;
     }
     case 'MoveRobber': {
       requireTurn(s, cmd.player, 'robber');
-      if (!s.tiles.some((t) => t.id === cmd.hex)) fail('no such hex');
-      if (cmd.hex === s.robber) fail('robber must move to a different hex');
-      w.emit({ type: 'RobberMoved', player: cmd.player, hex: cmd.hex });
+      const tile = s.tiles.find((t) => t.id === cmd.hex);
+      if (!tile) fail('no such hex');
+      if (tile!.hidden) fail('that hex is still in the fog');
+      if (tile!.terrain === 'sea') {
+        // the pirate: only on water, and only while there is any
+        if (cmd.hex === s.pirate) fail('the pirate must move to a different hex');
+        w.emit({ type: 'PirateMoved', player: cmd.player, hex: cmd.hex });
+      } else {
+        if (cmd.hex === s.robber) fail('robber must move to a different hex');
+        w.emit({ type: 'RobberMoved', player: cmd.player, hex: cmd.hex });
+      }
       afterRobberMoved(w, cmd.player, ctx);
       return;
     }
     case 'StealFrom': {
       requireTurn(s, cmd.player, 'steal');
-      if (!victimsAt(s, s.robber!, cmd.player).includes(cmd.victim)) fail('cannot steal from that player');
+      if (!victimsAt(s, s.turn!.stealHex ?? s.robber!, cmd.player).includes(cmd.victim)) fail('cannot steal from that player');
       steal(w, cmd.player, cmd.victim, ctx);
       w.emit({ type: 'StepChanged', step: resumeStep(w.state) });
       return;
@@ -366,7 +430,7 @@ function handle(w: Work, cmd: Command, ctx: Ctx) {
     case 'BankTrade': {
       requireTurn(s, cmd.player, 'main');
       const p = me(s, cmd.player);
-      if (!RESOURCES.includes(cmd.give) || !RESOURCES.includes(cmd.get)) fail('invalid resource');
+      if (!CARDS.includes(cmd.give) || !CARDS.includes(cmd.get)) fail('invalid resource');
       if (cmd.give === cmd.get) fail('must trade different resources');
       const ratio = bankRatio(s, cmd.player, cmd.give);
       if (p.hand[cmd.give] < ratio) fail(`need ${ratio} ${cmd.give}`);
@@ -381,7 +445,7 @@ function handle(w: Work, cmd: Command, ctx: Ctx) {
       const get = cmd.get ?? {};
       if (!isValidBundle(give) || !isValidBundle(get)) fail('invalid resources');
       if (total(give) === 0 || total(get) === 0) fail('a trade needs both sides');
-      if (RESOURCES.some((r) => (give[r] ?? 0) > 0 && (get[r] ?? 0) > 0)) fail('cannot trade a resource for itself');
+      if (CARDS.some((r) => (give[r] ?? 0) > 0 && (get[r] ?? 0) > 0)) fail('cannot trade a resource for itself');
       if (!canAfford(p.hand, give)) fail('you do not have those cards');
       let to: PlayerId[] | null = null;
       if (cmd.to && cmd.to.length > 0) {
@@ -438,8 +502,12 @@ function handle(w: Work, cmd: Command, ctx: Ctx) {
       w.emit({ type: 'TurnStarted', player: next.id, number: s.turn!.number + 1 });
       return;
     }
+    case 'BuildShip':
+      if (s.phase === 'setup') return buildShipInSetup(w, cmd.player, cmd.edge);
+      if (!handleExt(w, cmd, ctx)) fail('unknown command');
+      return;
     default:
-      fail('unknown command');
+      if (!handleExt(w, cmd, ctx)) fail('unknown command');
   }
 }
 
@@ -453,6 +521,8 @@ function buildSettlement(w: Work, id: PlayerId, vertex: string) {
     const err = settlementError(s, id, vertex, true);
     if (err) fail(err);
     w.emit({ type: 'SettlementBuilt', player: id, vertex, paid: {} });
+    // Cities & Knights: the second starting piece is a city
+    if (citiesKnights(w.state) && st.index >= st.order.length / 2) w.emit({ type: 'CityBuilt', player: id, vertex, paid: {} });
     if (st.index >= st.order.length / 2) {
       const gain = setupProduction(w.state, id, vertex);
       w.emit({ type: 'ResourcesProduced', reason: 'setup', gains: { [id]: gain } });
@@ -464,10 +534,24 @@ function buildSettlement(w: Work, id: PlayerId, vertex: string) {
   const err = settlementError(s, id, vertex, false);
   if (err) fail(err);
   if (!canAfford(p.hand, COST.settlement)) fail('not enough resources');
-  w.emit({ type: 'SettlementBuilt', player: id, vertex, paid: COST.settlement });
+  // Seafarers: the first settlement on an island you have not settled yet is worth a point
+  const island = seafarers(s) ? islandOfVertex(s, vertex) : null;
+  const bonus = !!island && !p.islands.includes(island);
+  w.emit({ type: 'SettlementBuilt', player: id, vertex, paid: COST.settlement, ...(bonus ? { bonus: true } : {}) });
 }
 
-function buildRoad(w: Work, id: PlayerId, edge: string) {
+/** A starting road (or, on the coast, a ship) is down: on to the next placement, or the first turn. */
+function nextSetupStep(w: Work, st: NonNullable<GameState['setup']>) {
+  const nextIndex = st.index + 1;
+  if (nextIndex < st.order.length) {
+    w.emit({ type: 'SetupStepStarted', player: st.order[nextIndex], expect: 'settlement', index: nextIndex });
+  } else {
+    w.emit({ type: 'SetupFinished' });
+    w.emit({ type: 'TurnStarted', player: st.order[0], number: 1 });
+  }
+}
+
+function buildRoad(w: Work, id: PlayerId, edge: string, ctx: Ctx) {
   const s = w.state;
   const p = me(s, id);
   if (s.phase === 'setup') {
@@ -477,25 +561,40 @@ function buildRoad(w: Work, id: PlayerId, edge: string) {
     const err = roadError(s, id, edge, true);
     if (err) fail(err);
     w.emit({ type: 'RoadBuilt', player: id, edge, paid: {} });
-    const nextIndex = st.index + 1;
-    if (nextIndex < st.order.length) {
-      w.emit({ type: 'SetupStepStarted', player: st.order[nextIndex], expect: 'settlement', index: nextIndex });
-    } else {
-      w.emit({ type: 'SetupFinished' });
-      w.emit({ type: 'TurnStarted', player: st.order[0], number: 1 });
-    }
+    nextSetupStep(w, st);
     return;
   }
   requireTurn(s, id, 'main', 'roadBuilding');
   const err = roadError(s, id, edge, false);
   if (err) fail(err);
   if (s.turn!.step === 'roadBuilding') {
+    if (s.turn!.freeKind === 'ship') fail('place a ship');
     w.emit({ type: 'RoadBuilt', player: id, edge, paid: {} });
+    afterPlacing(w, ctx, id, edge);
     finishRoadPlacement(w);
     return;
   }
   if (!canAfford(p.hand, COST.road)) fail('not enough resources');
   w.emit({ type: 'RoadBuilt', player: id, edge, paid: COST.road });
+  afterPlacing(w, ctx, id, edge);
+}
+
+/** Seafarers setup: a settlement on the coast may be followed by a ship instead of a road. */
+function buildShipInSetup(w: Work, id: PlayerId, edge: string) {
+  const s = w.state;
+  me(s, id);
+  const st = s.setup!;
+  if (st.order[st.index] !== id) fail('not your turn');
+  if (st.expect !== 'road') fail('place a settlement now');
+  if (!seafarers(s)) fail('ships are part of the Seafarers expansion');
+  const last = st.lastSettlement;
+  const t = topo(s);
+  if (!t.edgeVertices[edge]) fail('no such edge');
+  if (!last || !t.edgeVertices[edge].includes(last)) fail('must touch your new settlement');
+  if (s.roads[edge] || s.ships[edge]) fail('edge is occupied');
+  if (!edgeSurface(s, edge).sea) fail('a ship needs water');
+  w.emit({ type: 'ShipBuilt', player: id, edge, paid: {} });
+  nextSetupStep(w, st);
 }
 
 // ---------------------------------------------------- derived: awards, win

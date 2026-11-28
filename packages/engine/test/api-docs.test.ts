@@ -47,6 +47,6 @@ describe('api docs', () => {
     expect(host.commands.map((c) => c.type)).toContain('StartGame');
     expect(host.messages.map((m) => m.t)).toContain('addBot');
     expect(host.admin.map((a) => a.action)).toContain('announce');
-    expect(host.enums.maps.map((m) => m.id)).toEqual(['classic', 'atoll', 'longlands']);
+    expect(host.enums.maps.map((m) => m.id)).toEqual(['classic', 'atoll', 'longlands', 'treasure-islands']);
   });
 });

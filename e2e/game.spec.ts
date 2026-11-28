@@ -264,7 +264,7 @@ test('the score shows knights, road length and my hidden victory point cards as 
 test('lobby: pick a map and set the discard limit and points to win', async ({ page }) => {
   const errors = watchErrors(page);
   await createRoomAs(page, 'Mia');
-  await expect(page.locator('.map-tile')).toHaveCount(3);
+  await expect(page.locator('.map-tile')).toHaveCount(4);
   await expect(page.locator('.map-tile.selected')).toHaveAttribute('data-map', 'classic');
   await page.screenshot({ path: 'e2e/results/lobby-settings.png' });
   await page.click('.map-tile[data-map="atoll"]');
@@ -457,4 +457,141 @@ test('everyone is warned when someone draws level with the Largest Army holder',
   await expect(page.locator('.award-banner.threat')).toContainText('catches up with your Largest Army (3 knights)');
   await expect(page.locator('#log')).toContainText('catches up with your Largest Army');
   await page.screenshot({ path: 'e2e/results/threat.png' });
+});
+
+
+// ------------------------------------------------------------------ expansions
+
+test('lobby: the host picks the expansions, and the Treasure Islands map needs Seafarers', async ({ page }) => {
+  const errors = watchErrors(page);
+  await createRoomAs(page, 'Alice');
+  const map = page.locator('.map-tile[data-map="treasure-islands"]');
+  await expect(map).toBeDisabled();
+  await expect(map).toContainText('Needs Seafarers');
+  await page.check('#exp-seafarers');
+  await expect(page.locator('.exp[data-exp="seafarers"]')).toHaveClass(/on/);
+  await expect(map).toBeEnabled();
+  await map.click();
+  await expect(map).toHaveClass(/selected/);
+  await page.screenshot({ path: 'e2e/results/lobby-expansions.png' });
+  // turning Seafarers off puts the map back to classic
+  await page.uncheck('#exp-seafarers');
+  await expect(page.locator('.map-tile[data-map="classic"]')).toHaveClass(/selected/);
+  await expect(map).toBeDisabled();
+  await page.check('#exp-citiesKnights');
+  await expect(page.locator('.exp[data-exp="citiesKnights"]')).toHaveClass(/on/);
+  expect(errors).toEqual([]);
+});
+
+/** Wait for the human's own main step and hand over cards, so a build can be tried at once. */
+async function myMainTurn(page: import('@playwright/test').Page, grant: Record<string, number>) {
+  await autoPlay(page, (s) => s.phase === 'playing' && s.turnPlayer === s.me && s.step === 'main', 90_000);
+  await page.evaluate((g) => {
+    const h = (window as any).__hexlands;
+    h.net.admin({ action: 'inject', event: { type: 'AdminGrant', player: h.state.update.view.me, resources: g } });
+  }, grant);
+  await expect.poll(async () => page.evaluate((k) => (window as any).__hexlands.state.update.view.myHand[k], Object.keys(grant)[0])).toBeGreaterThanOrEqual(Object.values(grant)[0]);
+}
+
+test('The Treasure Islands: fogged islands, treasure tokens, harbours; ships to build and sail', async ({ page }) => {
+  const errors = watchErrors(page);
+  await createRoomAs(page, 'Alice');
+  await page.check('#exp-seafarers');
+  await page.locator('.map-tile[data-map="treasure-islands"]').click();
+  await addBots(page, 2);
+  await expect(page.locator('#set-vp-value')).toHaveText('15'); // the scenario's own target for three players (14 with four)
+  await page.click('#start');
+  await expect(page.locator('.board-svg')).toBeVisible();
+  // 19 home hexes, 15 hexes in the fog, 22 open sea, 15 treasure tokens, the pirate at sea
+  await expect(page.locator('.tile[data-terrain="fog"]')).toHaveCount(15);
+  await expect(page.locator('.tile:not([data-terrain="fog"])')).toHaveCount(19);
+  await expect(page.locator('.sea-hex')).toHaveCount(22);
+  await expect(page.locator('.chest')).toHaveCount(15);
+  await expect(page.locator('.pirate')).toHaveCount(1);
+  expect(await page.locator('.port').count()).toBe(9);
+  // the fog hides everything: the client was never told what is under it
+  const leaked = await page.evaluate(() => JSON.stringify((window as any).__hexlands.state.update.view.tiles.filter((t: any) => t.hidden)));
+  expect(leaked).not.toMatch(/"terrain":"(wood|brick|sheep|wheat|ore|gold|desert)"/);
+  await autoPlay(page, (s) => s.phase === 'playing' && s.turnNumber >= 1);
+  await page.screenshot({ path: 'e2e/results/treasure-islands.png' });
+
+  await myMainTurn(page, { wood: 3, sheep: 3, brick: 2, wheat: 2 });
+  const ships = await page.locator('.ship').count();
+  await expect(page.locator('button[data-build="BuildShip"]')).toBeEnabled();
+  await page.locator('.ship-target').first().click({ force: true });
+  await expect(page.locator('.ship')).toHaveCount(ships + 1);
+  await expect(page.locator('#log')).toContainText('built a ship');
+  await page.screenshot({ path: 'e2e/results/treasure-ship.png' });
+  await autoPlay(page, (s) => s.phase === 'finished' || s.turnNumber >= 30, 120_000);
+  expect(errors).toEqual([]);
+});
+
+test('Cities & Knights: commodities, the event die, knights you hire, activate and see', async ({ page }) => {
+  const errors = watchErrors(page);
+  await createRoomAs(page, 'Alice');
+  await page.check('#exp-citiesKnights');
+  await addBots(page, 2);
+  await page.click('#start');
+  await expect(page.locator('.board-svg')).toBeVisible();
+  await expect(page.locator('#ck-panel')).toBeVisible();
+  await expect(page.locator('#event-die')).toBeVisible();
+  await expect(page.locator('#hand .res')).toHaveCount(8);
+  await expect(page.locator('#barbarians')).toContainText('0/7');
+  await expect(page.locator('#buy-dev')).toHaveCount(0); // no development cards in this game
+  await autoPlay(page, (s) => s.phase === 'playing' && s.turnNumber >= 1);
+  // the second starting piece is a city
+  expect(await page.locator('.building.city').count()).toBeGreaterThanOrEqual(3);
+  await page.screenshot({ path: 'e2e/results/ck-start.png' });
+
+  await myMainTurn(page, { sheep: 3, ore: 3, wheat: 3, cloth: 3, brick: 2 });
+  await page.locator('.knight-target').first().click({ force: true });
+  await expect(page.locator('.knight.off')).toHaveCount(1);
+  await page.locator('.select-target').first().click({ force: true });
+  await expect(page.locator('#pick-bar')).toBeVisible();
+  await page.screenshot({ path: 'e2e/results/ck-knight-selected.png' });
+  await page.click('#pick-bar [data-act="activate"]');
+  await expect(page.locator('.knight.on')).toHaveCount(1);
+  // an improvement, paid in cloth
+  await page.click('[data-improve="trade"]');
+  await expect(page.locator('.imp[data-track="trade"] .pips i.on')).toHaveCount(1);
+  await page.screenshot({ path: 'e2e/results/ck-board.png' });
+  await autoPlay(page, (s) => s.phase === 'finished' || s.turnNumber >= 40, 120_000);
+  expect(errors).toEqual([]);
+});
+
+
+test('Cities & Knights progress cards: Alchemist picks the dice, Inventor swaps two hexes, a Spy sees the cards', async ({ page }) => {
+  const errors = watchErrors(page);
+  await createRoomAs(page, 'Alice');
+  await page.check('#exp-citiesKnights');
+  await addBots(page, 1);
+  await page.click('#start');
+  await autoPlay(page, (s) => s.phase === 'playing' && s.turnNumber >= 1);
+  const give = (card: string, track: string) =>
+    page.evaluate(([c, t]) => {
+      const h = (window as any).__hexlands;
+      h.net.admin({ action: 'inject', event: { type: 'ProgressDrawn', player: h.state.update.view.me, track: t, card: c } });
+    }, [card, track]);
+  // wait for my own roll step, then play the Alchemist
+  await autoPlay(page, (s) => s.phase === 'playing' && s.turnPlayer === s.me && s.step === 'roll', 90_000);
+  await give('alchemist', 'science');
+  await expect(page.locator('button[data-progress="alchemist"]')).toBeEnabled();
+  await page.click('button[data-progress="alchemist"]');
+  await page.click('[data-die="d13"]');
+  await page.click('[data-die="d24"]');
+  await page.click('#confirm-alchemist');
+  await page.click('#dice.rollable');
+  await expect(page.locator('#log')).toContainText('rolled 7 (3+4)');
+  // Inventor: two clicks on numbered hexes
+  await autoPlay(page, (s) => s.phase === 'playing' && s.turnPlayer === s.me && s.step === 'main', 90_000);
+  await give('inventor', 'science');
+  const before = await page.evaluate(() => JSON.stringify((window as any).__hexlands.state.update.view.tiles.map((t: any) => t.number)));
+  await page.click('button[data-progress="inventor"]');
+  const picks = page.locator('.select-target');
+  await picks.nth(0).click({ force: true });
+  await picks.nth(1).click({ force: true });
+  await expect.poll(() => page.evaluate(() => JSON.stringify((window as any).__hexlands.state.update.view.tiles.map((t: any) => t.number)))).not.toBe(before);
+  await expect(page.locator('#log')).toContainText('swapped two number tokens');
+  await page.screenshot({ path: 'e2e/results/ck-progress.png' });
+  expect(errors).toEqual([]);
 });

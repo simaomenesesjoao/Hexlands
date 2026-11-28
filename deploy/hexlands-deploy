@@ -1,0 +1,167 @@
+#!/bin/bash
+# Entry point for friends' SSH keys. Lives root-owned in /opt/hexlands/admin and is started by a
+# forced command in /opt/hexlands/admin/keys/hexlands_deploy (SETUP.md step 6 shows how to add a friend):
+#   command="/opt/hexlands/admin/hexlands-deploy alice",restrict ssh-ed25519 AAAA... alice
+# It runs as hexlands_deploy. The only things that need root go through `sudo hexlands-ctl`.
+#
+#   ssh hexlands_deploy@vps status
+#   ssh hexlands_deploy@vps deploy staging [branch]    (any branch; default main)
+#   ssh hexlands_deploy@vps deploy production          (always main)
+#   ssh hexlands_deploy@vps rollback staging|production
+#   ssh hexlands_deploy@vps logs staging|production
+#   ssh hexlands_deploy@vps clone-data                 (copy production games into staging)
+set -euo pipefail
+
+WHO="${1:-unknown}"
+BASE=/opt/hexlands
+CTL="$BASE/admin/hexlands-ctl"
+D="$BASE/deploy"          # everything below is owned by hexlands_deploy
+REPO="$D/repo"
+REL="$D/releases"
+STATE="$D/state"
+LIVE="$D/live"            # LIVE/prod and LIVE/staging: symlinks to the release each environment runs
+KEEP=5
+
+die() { echo "error: $*" >&2; exit 1; }
+say() { echo "[$(date +%H:%M:%S)] $*"; }
+
+[[ "$WHO" =~ ^[A-Za-z0-9_-]{1,32}$ ]] || die "bad user label in authorized_keys"
+
+# Split the requested command into words. Nothing here is ever passed to a shell or eval.
+read -r -a ARGS <<< "${SSH_ORIGINAL_COMMAND:-}"
+ACTION="${ARGS[0]:-}"
+
+env_name() { # prod|staging from user-facing name
+  case "${1:-}" in
+    production|prod) echo prod ;;
+    staging) echo staging ;;
+    *) die "environment must be 'staging' or 'production'" ;;
+  esac
+}
+port_of() { [[ "$1" == prod ]] && echo 3000 || echo 3001; }
+
+health() { # wait up to ~30 s for the server to answer
+  local p; p=$(port_of "$1")
+  for _ in $(seq 1 30); do
+    curl -fsS --max-time 2 "http://127.0.0.1:$p/api/info" >/dev/null 2>&1 && return 0
+    sleep 1
+  done
+  return 1
+}
+
+record() { # record <env> <sha> <branch>
+  local prev=""
+  [[ -f "$STATE/$1.json" ]] && prev=$(sed -n 's/.*"sha":"\([0-9a-f]*\)".*/\1/p' "$STATE/$1.json")
+  printf '{"sha":"%s","previous":"%s","branch":"%s","by":"%s","at":"%s"}\n' "$2" "$prev" "$3" "$WHO" "$(date -u +%FT%TZ)" > "$STATE/$1.json.tmp"
+  mv "$STATE/$1.json.tmp" "$STATE/$1.json"
+}
+
+switch_to() { # switch_to <env> <sha>: point the symlink at a release, restart, roll back if it does not come up
+  local e="$1" sha="$2" old=""
+  [[ -L "$LIVE/$e" ]] && old=$(readlink "$LIVE/$e")
+  ln -sfn "$REL/$sha" "$LIVE/$e.tmp" && mv -T "$LIVE/$e.tmp" "$LIVE/$e"
+  say "restarting $e (data is backed up first)"
+  sudo "$CTL" restart "$e"
+  if health "$e"; then
+    say "$e is up on $sha"
+    return 0
+  fi
+  echo "error: $e did not come up on $sha" >&2
+  sudo "$CTL" logs "$e" | tail -n 30 >&2 || true
+  if [[ -n "$old" ]]; then
+    say "rolling back to $(basename "$old")"
+    ln -sfn "$old" "$LIVE/$e.tmp" && mv -T "$LIVE/$e.tmp" "$LIVE/$e"
+    sudo "$CTL" restart "$e"
+    health "$e" && say "rolled back; $e is up again" || echo "error: rollback did not come up either; look at the logs" >&2
+  fi
+  return 1
+}
+
+prune() { # keep the newest $KEEP releases plus whatever the environments point at
+  local keep; keep=$( (readlink "$LIVE/prod" || true; readlink "$LIVE/staging" || true) | xargs -r -n1 basename)
+  # shellcheck disable=SC2012
+  ls -1t "$REL" | tail -n +$((KEEP + 1)) | while read -r d; do
+    grep -qx "$d" <<< "$keep" || rm -rf "${REL:?}/$d"
+  done
+}
+
+do_deploy() {
+  local e branch ref sha
+  e=$(env_name "${ARGS[1]:-}")
+  branch="${ARGS[2]:-main}"
+  [[ "$e" == prod ]] && branch=main
+  [[ "$branch" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,100}$ ]] || die "bad branch name"
+  [[ "$branch" != *..* ]] || die "bad branch name"
+
+  say "$WHO: deploying '$branch' to $e"
+  git -C "$REPO" fetch --quiet origin "refs/heads/$branch" || die "could not fetch branch '$branch'"
+  sha=$(git -C "$REPO" rev-parse --verify FETCH_HEAD)
+  say "commit $sha: $(git -C "$REPO" log -1 --format=%s "$sha")"
+
+  if [[ -f "$REL/$sha/.built" ]]; then
+    say "release already built (reusing it: this is exactly what was tried before)"
+  else
+    rm -rf "${REL:?}/$sha"
+    mkdir -p "$REL/$sha"
+    git -C "$REPO" archive "$sha" | tar -x -C "$REL/$sha"
+    ( cd "$REL/$sha"
+      say "npm ci"; npm ci --no-audit --no-fund
+      say "build"; npm run build
+    )
+    touch "$REL/$sha/.built"
+  fi
+
+  if [[ "$e" == prod && ! -f "$REL/$sha/.tested" ]]; then
+    say "typecheck and unit tests (production only)"
+    ( cd "$REL/$sha" && npm run typecheck && npm test )
+    touch "$REL/$sha/.tested"
+  fi
+
+  if [[ "$e" == prod && ! -f "$STATE/staged-$sha" ]]; then
+    say "note: this commit was never deployed to staging first"
+  fi
+
+  switch_to "$e" "$sha" || exit 1
+  record "$e" "$sha" "$branch"
+  [[ "$e" == staging ]] && touch "$STATE/staged-$sha"
+  prune
+  say "done"
+}
+
+do_rollback() {
+  local e prev
+  e=$(env_name "${ARGS[1]:-}")
+  prev=$(sed -n 's/.*"previous":"\([0-9a-f]*\)".*/\1/p' "$STATE/$e.json" 2>/dev/null || true)
+  [[ -n "$prev" && -d "$REL/$prev" ]] || die "no previous release to go back to"
+  say "$WHO: rolling $e back to $prev"
+  switch_to "$e" "$prev" || exit 1
+  record "$e" "$prev" "rollback"
+}
+
+do_status() {
+  for e in prod staging; do
+    printf '%-11s ' "$e"
+    if [[ -f "$STATE/$e.json" ]]; then cat "$STATE/$e.json"; else echo "nothing deployed yet"; fi
+  done
+  for e in prod staging; do
+    printf '%-11s answering: ' "$e"
+    curl -fsS --max-time 2 "http://127.0.0.1:$(port_of "$e")/api/info" >/dev/null 2>&1 && echo yes || echo NO
+  done
+}
+
+mkdir -p "$STATE" "$REL" "$LIVE"
+case "$ACTION" in
+  deploy|rollback|clone-data)
+    exec 9>"$STATE/deploy.lock"
+    flock -n 9 || die "another deploy is running right now; try again in a minute"
+    ;;
+esac
+
+case "$ACTION" in
+  deploy)     do_deploy ;;
+  rollback)   do_rollback ;;
+  status)     do_status ;;
+  logs)       e=$(env_name "${ARGS[1]:-}"); sudo "$CTL" logs "$e" ;;
+  clone-data) say "$WHO: copying production games into staging"; sudo "$CTL" clone-data; say "done" ;;
+  *)          die "unknown command. Use: status | deploy staging [branch] | deploy production | rollback <env> | logs <env> | clone-data" ;;
+esac

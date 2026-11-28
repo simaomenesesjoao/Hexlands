@@ -84,13 +84,28 @@ Commands are validated against the live rules: a rejected command comes back as
 | `StartGame` | | lobby, host |
 | `LeaveGame` | | lobby |
 | `SetRule` | `rule`, `enabled` | host, any time |
-| `SetSettings` | any of `discardLimit` (4–20, default 7), `victoryPoints` (5–15, default 10), `turnSeconds` (0 = no limit, or 15–600, default 60), `map` (`classic`, `atoll`, `longlands`) | host, lobby only |
+| `SetSettings` | any of `discardLimit` (4–20, default 7), `victoryPoints` (5–15, default 10), `turnSeconds` (0 = no limit, or 15–600, default 60), `map` (`classic`, `atoll`, `longlands`, `treasure-islands`: The Treasure Islands), `expansions` (a list of `seafarers`, `citiesKnights`; the Treasure Islands map needs `seafarers`) | host, lobby only |
 | `BuildSettlement` / `BuildCity` | `vertex` | setup / your main phase |
 | `BuildRoad` | `edge` | setup / main phase / road building |
 | `RollDice` | | start of your turn |
-| `Discard` | `resources: {wood?,brick?,sheep?,wheat?,ore?}` | after a 7, if you hold more than 7 |
+| `Discard` | `resources: {wood?,brick?,sheep?,wheat?,ore?,cloth?,coin?,paper?}` | after a 7, if you hold more than 7 |
 | `MoveRobber` | `hex` | after rolling a 7 or playing a knight |
 | `StealFrom` | `victim` | when several players can be robbed |
+| `BuildShip` | `edge` | Seafarers: main phase, or road building |
+| `MoveShip` | `from`, `to` | Seafarers: main phase, one ship per turn |
+| `ChooseGold` | `resources` | Seafarers: when `turn.gold` says you are owed some (gold fields, aqueduct) |
+| `HireKnight` / `ActivateKnight` / `PromoteKnight` | `vertex` | Cities & Knights: main phase |
+| `MoveKnight` | `from`, `to` | Cities & Knights: main phase, active knight |
+| `ChaseRobber` | `vertex` | Cities & Knights: an active knight next to the robber |
+| `BuildWall` | `vertex` | Cities & Knights: one of your cities |
+| `Improve` | `track` (`trade`, `politics`, `science`) | Cities & Knights: main phase, needs a city |
+| `PlaceKnight` / `GiveKnight` | `vertex` | Cities & Knights: when `turn.pending` asks you (a displaced knight, the Deserter) |
+| `LoseCity` / `ChooseMetropolis` | `vertex` | Cities & Knights: when `turn.pending` asks you |
+| `PickProgressDeck` | `track` | a progress card of your choice (tied barbarian defenders, a treasure) |
+| `DiscardProgress` | `card` | a fifth progress card |
+| `GiveCards` | `cards` | Wedding / Commercial Harbor: the cards you choose to give |
+| `TakeProgress` | `card` | Spy |
+| `PlayProgress` | `card`, plus `resource`, `victim`, `cards`, `hexes`, `edge`, `vertex` or `dice` as the card needs | Cities & Knights: main phase |
 | `BuyDevCard` | | main phase |
 | `PlayKnight`, `PlayRoadBuilding` | | before rolling or in the main phase |
 | `PlayYearOfPlenty` | `resources: [r1, r2]` | |
@@ -102,6 +117,12 @@ Commands are validated against the live rules: a rejected command comes back as
 | `CancelTrade` | `tradeId` | proposer |
 | `EndTurn` | | main phase |
 | `Chat` | `text` | any time |
+
+Expansions (switched on in the lobby with `SetSettings.expansions`): the `view` then also carries `ships`, `pirate`,
+`knights`, `walls`, `barbarians`, `metropolis`, `merchant`, `treasures` (positions only), `myProgress`, `progressDecks`, `myHand` with the commodities
+(`cloth`, `coin`, `paper`), and `turn` gains `gold`, `event`, `stealHex`, `pending` (decisions waiting, the first is active: its `player` must answer) and a few flags. Hexes still in the fog have `terrain: "fog"` in `view.tiles`; what is under them is not sent until they are discovered. `BankTrade` and
+`ProposeTrade` accept commodities too. Every legal move, including the expansion ones, is listed in `legal` as usual.
+`MoveRobber` with a sea hex moves the pirate. `GET /api/describe` lists every command with its parameters.
 
 Ids: vertices look like `"0,0|1,-1|1,0"` (the three hexes meeting there), edges like `"0,0|1,0"`,
 hexes like `"1,-1"`. Always take them from `view` / `legal`; never construct them.

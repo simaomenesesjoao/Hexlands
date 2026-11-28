@@ -1,0 +1,7 @@
+# SETUP.md step 5 installs this as /etc/sudoers.d/hexlands-deploy (mode 0440, checked with visudo -cf first).
+# The deploy user may run exactly these commands as root, and nothing else.
+hexlands_deploy ALL=(root) NOPASSWD: /opt/hexlands/admin/hexlands-ctl restart prod, \
+                                     /opt/hexlands/admin/hexlands-ctl restart staging, \
+                                     /opt/hexlands/admin/hexlands-ctl logs prod, \
+                                     /opt/hexlands/admin/hexlands-ctl logs staging, \
+                                     /opt/hexlands/admin/hexlands-ctl clone-data

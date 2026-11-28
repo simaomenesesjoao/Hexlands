@@ -49,14 +49,28 @@ export async function actOnce(page: Page): Promise<boolean> {
       await page.locator('.modal .steal-btn').first().click({ timeout: 1500 }).catch(() => undefined);
       return true;
     }
+    if (await page.locator('.modal .decision-btn').count()) {
+      await page.locator('.modal .decision-btn').first().click({ timeout: 1500 }).catch(() => undefined);
+      return true;
+    }
+    const gold = title.match(/Take (\d+) free resource/);
+    if (gold) {
+      let need = Number(gold[1]);
+      const bank = await page.evaluate(() => (window as any).__hexlands.state.update.view.bank);
+      for (const r of ['wood', 'brick', 'sheep', 'wheat', 'ore']) {
+        while (need > 0 && bank[r] > 0) {
+          await page.locator(`.modal .stepper:has(b[data-r="${r}"]) button:has-text("+")`).click({ timeout: 3000 });
+          bank[r]--;
+          need--;
+        }
+      }
+      await page.click('#confirm-gold', { timeout: 3000 });
+      return true;
+    }
     const m = title.match(/^Discard (\d+) cards/);
     if (m) {
       let need = Number(m[1]);
-      const resources = ['wood', 'brick', 'sheep', 'wheat', 'ore'];
-      for (const r of resources) {
-        const have = Number(await page.locator(`.modal b[data-r="${r}"]`).innerText());
-        void have;
-      }
+      const resources = ['wood', 'brick', 'sheep', 'wheat', 'ore', 'cloth', 'coin', 'paper'];
       // add cards from whichever resources we hold until the count is met
       const haves = await page.evaluate(() => (window as any).__hexlands.state.update.view.myHand);
       for (const r of resources) {
@@ -84,7 +98,9 @@ export async function actOnce(page: Page): Promise<boolean> {
     }
     return false;
   };
+  if (await clickFirst('.knight-dest')) return true; // set a knight down, give one up, lose a city
   if (await clickFirst('.robber-target')) return true;
+  if (await page.locator('.pirate-target').count() && !(await page.locator('.robber-target').count())) return clickFirst('.pirate-target');
   if (await page.locator('.steal-btn').count()) return clickFirst('.steal-btn');
   if (await clickFirst('.settle-target')) return true;
   if (await clickFirst('.city-target')) return true;

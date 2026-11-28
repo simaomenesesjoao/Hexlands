@@ -1,5 +1,5 @@
 import { topologyFor } from './geometry.ts';
-import { RESOURCES, type Command, type LegalActions, type PlayerId, type Res, type Resource } from './types.ts';
+import { CARDS, RESOURCES, type Command, type LegalActions, type PlayerId, type Res, type Resource } from './types.ts';
 import { pick, type Rng } from './rng.ts';
 import type { PlayerView } from './views.ts';
 
@@ -24,7 +24,7 @@ function vertexScore(view: PlayerView, v: string): number {
   const seen = new Set<string>();
   for (const h of t.vertexHexes[v]) {
     const tile = view.tiles.find((x) => x.id === h)!;
-    if (tile.terrain === 'desert') continue;
+    if (tile.terrain === 'desert' || tile.terrain === 'fog' || tile.terrain === 'sea') continue;
     score += pips(tile.number);
     seen.add(tile.terrain);
   }
@@ -54,14 +54,30 @@ export const randomStrategy: Strategy = {
     const own = view.myHand;
     const spec = legal.parameterized.find((p) => p.type === 'Discard');
     if (spec && spec.type === 'Discard') return discardCommand(view.me, own, spec.count, rng);
+    const gold = legal.parameterized.find((p) => p.type === 'ChooseGold');
+    if (gold && gold.type === 'ChooseGold') return goldCommand(view, gold.count, rng, gold.allowed);
     if (legal.commands.length === 0) return null;
     return pick(legal.commands, rng);
   },
 };
 
+/** Pick `count` free resources from the bank, favouring what the player has least of. */
+function goldCommand(view: PlayerView, count: number, rng: Rng, allowed: readonly Resource[] = RESOURCES): Command {
+  const resources: Res = {};
+  const left = { ...view.bank };
+  for (let i = 0; i < count; i++) {
+    const options = allowed.filter((r) => left[r] > 0);
+    const least = Math.min(...options.map((r) => view.myHand[r] + (resources[r] ?? 0)));
+    const r = pick(options.filter((x) => view.myHand[x] + (resources[x] ?? 0) === least), rng);
+    resources[r] = (resources[r] ?? 0) + 1;
+    left[r] -= 1;
+  }
+  return { type: 'ChooseGold', player: view.me, resources };
+}
+
 function discardCommand(player: PlayerId, hand: Res, count: number, rng: Rng): Command {
-  const pool: Resource[] = [];
-  for (const r of RESOURCES) for (let i = 0; i < (hand[r] ?? 0); i++) pool.push(r);
+  const pool: (typeof CARDS)[number][] = [];
+  for (const r of CARDS) for (let i = 0; i < (hand[r] ?? 0); i++) pool.push(r);
   const resources: Res = {};
   for (let i = 0; i < count; i++) {
     const k = Math.floor(rng() * pool.length);
@@ -81,6 +97,8 @@ export const greedyStrategy: Strategy = {
 
     const disc = legal.parameterized.find((p) => p.type === 'Discard');
     if (disc && disc.type === 'Discard') return discardCommand(me, view.myHand, disc.count, rng);
+    const goldSpec = legal.parameterized.find((p) => p.type === 'ChooseGold');
+    if (goldSpec && goldSpec.type === 'ChooseGold') return goldCommand(view, goldSpec.count, rng, goldSpec.allowed);
 
     const resp = cmds.filter((c) => c.type === 'RespondTrade');
     if (resp.length > 0) {
@@ -112,8 +130,10 @@ export const greedyStrategy: Strategy = {
     if (has('MoveRobber')) {
       let best: Command | null = null;
       let bestV = -Infinity;
+      const tileSea = (hex: string) => ['sea', 'fog'].includes(view.tiles.find((x) => x.id === hex)?.terrain ?? '');
+      const land = cmds.filter((c) => c.type === 'MoveRobber' && !tileSea(c.hex)).length > 0;
       for (const c of cmds) {
-        if (c.type !== 'MoveRobber') continue;
+        if (c.type !== 'MoveRobber' || (land && tileSea(c.hex))) continue;
         const v = hexOpponentValue(view, c.hex) + rng();
         if (v > bestV) {
           bestV = v;
@@ -139,6 +159,22 @@ export const greedyStrategy: Strategy = {
       return pick(cmds.filter((c) => c.type === 'BuildRoad'), rng);
     }
 
+    // Cities & Knights: keep enough active knights to hold off the barbarians, then improve
+    if (view.settings.expansions.includes('citiesKnights')) {
+      const b = view.barbarians;
+      const mine = view.players.find((p) => p.id === me)!;
+      const threatened = b.defence < b.cities || (b.pos >= b.steps - 3 && mine.knightStrength < 2);
+      if (threatened) {
+        const act = firstOf(legal, 'ActivateKnight') ?? firstOf(legal, 'PromoteKnight');
+        if (act) return act;
+        const hire = cmds.filter((c) => c.type === 'HireKnight');
+        if (hire.length > 0) return pick(hire, rng);
+      }
+      const card = cmds.filter((c) => c.type === 'PlayProgress');
+      if (card.length > 0 && rng() < 0.7) return pick(card, rng);
+      const improve = cmds.filter((c) => c.type === 'Improve');
+      if (improve.length > 0) return pick(improve, rng);
+    }
     const city = firstOf(legal, 'BuildCity');
     if (city) return city;
     const settlement = cmds.filter((c) => c.type === 'BuildSettlement');
@@ -157,6 +193,9 @@ export const greedyStrategy: Strategy = {
     }
     const buy = firstOf(legal, 'BuyDevCard');
     if (buy) return buy;
+    // Seafarers: reach for new islands now and then
+    const boats = cmds.filter((c) => c.type === 'BuildShip');
+    if (boats.length > 0 && rng() < 0.4) return pick(boats, rng);
 
     const mono = cmds.find((c) => c.type === 'PlayMonopoly');
     if (mono && rng() < 0.5) return mono;

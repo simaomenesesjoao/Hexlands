@@ -1,6 +1,6 @@
 import { MAPS } from './board.ts';
 import { DISCARD_LIMIT_RANGE, KNOWN_RULES, VICTORY_POINTS_RANGE } from './rules.ts';
-import { RESOURCES, type LegalActions } from './types.ts';
+import { COMMODITIES, EXPANSIONS, RESOURCES, TRACKS, type LegalActions } from './types.ts';
 import { PROTOCOL_VERSION } from './protocol.ts';
 
 /**
@@ -27,6 +27,7 @@ export interface CommandDoc {
 
 const p = (name: string, type: string, required = true, description?: string): ParamDoc => ({ name, type, required, ...(description ? { description } : {}) });
 const RES = 'resource: wood | brick | sheep | wheat | ore';
+const CARD = `${RES}, or (Cities & Knights) a commodity: ${COMMODITIES.join(' | ')}`;
 const BUNDLE = 'object of counts, e.g. {"wood":2,"ore":1}';
 
 export const COMMAND_DOCS: CommandDoc[] = [
@@ -49,9 +50,10 @@ export const COMMAND_DOCS: CommandDoc[] = [
       p('discardLimit', 'integer', false, `cards you may hold when a 7 is rolled, ${DISCARD_LIMIT_RANGE[0]}-${DISCARD_LIMIT_RANGE[1]} (default 7)`),
       p('victoryPoints', 'integer', false, `points needed to win, ${VICTORY_POINTS_RANGE[0]}-${VICTORY_POINTS_RANGE[1]} (default 10)`),
       p('turnSeconds', 'integer', false, 'seconds each player gets for their turn, 15-600, or 0 for no limit (default 60). When it runs out the server plays for them.'),
-      p('map', 'string', false, 'board layout, see enums.maps (default classic)'),
+      p('map', 'string', false, 'board layout, see enums.maps (default classic). Maps with `requires` need that expansion switched on.'),
+      p('expansions', 'array of strings', false, `expansions in play, any of: ${EXPANSIONS.join(', ')}. Turning seafarers off resets a seafarers-only map to classic.`),
     ],
-    example: { type: 'SetSettings', map: 'atoll', discardLimit: 10, victoryPoints: 12, turnSeconds: 90 },
+    example: { type: 'SetSettings', map: 'treasure-islands', expansions: ['seafarers'], discardLimit: 10, victoryPoints: 12, turnSeconds: 90 },
   },
   { type: 'BuildSettlement', summary: 'Build a settlement.', when: 'Setup, or main phase (costs wood, brick, sheep, wheat).', params: [p('vertex', 'string', true, 'vertex id from legal.commands')], example: { type: 'BuildSettlement', vertex: '0,0|1,-1|1,0' } },
   { type: 'BuildCity', summary: 'Upgrade one of your settlements to a city.', when: 'Main phase (costs 2 wheat, 3 ore).', params: [p('vertex', 'string', true, 'vertex id of your settlement')], example: { type: 'BuildCity', vertex: '0,0|1,-1|1,0' } },
@@ -64,8 +66,42 @@ export const COMMAND_DOCS: CommandDoc[] = [
     params: [p('resources', BUNDLE, true, 'exactly the required number of cards, all from your hand')],
     example: { type: 'Discard', resources: { wood: 2, ore: 1 } },
   },
-  { type: 'MoveRobber', summary: 'Move the robber.', when: 'After rolling a 7 or playing a knight.', params: [p('hex', 'string', true, 'hex id from legal.commands')], example: { type: 'MoveRobber', hex: '1,-1' } },
+  { type: 'MoveRobber', summary: 'Move the robber.', when: 'After rolling a 7 or playing a knight.', params: [p('hex', 'string', true, 'hex id from legal.commands: a land hex moves the robber, a sea hex moves the pirate (Seafarers)')], example: { type: 'MoveRobber', hex: '1,-1' } },
   { type: 'StealFrom', summary: 'Choose whom to steal a card from.', when: 'After moving the robber next to several players.', params: [p('victim', 'string', true, 'player id from legal.commands')], example: { type: 'StealFrom', victim: 'p2' } },
+  { type: 'BuildShip', summary: 'Seafarers: build a ship on a water edge connected to your settlements or ships.', when: 'Main phase (costs wood, sheep), or while playing Road Building.', params: [p('edge', 'string', true, 'edge id from legal.commands')], example: { type: 'BuildShip', edge: '0,0|1,0' } },
+  { type: 'MoveShip', summary: 'Seafarers: move a ship that has an open end to another valid place. One per turn; not a ship built this turn.', when: 'Main phase.', params: [p('from', 'string', true, 'edge id of your ship'), p('to', 'string', true, 'edge id')], example: { type: 'MoveShip', from: '0,0|1,0', to: '1,0|2,0' } },
+  { type: 'ChooseGold', summary: 'Seafarers: take the free resources a gold field (or the aqueduct) paid out.', when: 'When turn.gold says you are owed some. legal.parameterized gives the count.', params: [p('resources', BUNDLE, true, 'exactly the owed number of resources, from what the bank has (no commodities)')], example: { type: 'ChooseGold', resources: { ore: 1 } } },
+  { type: 'HireKnight', summary: 'Cities & Knights: hire a basic (inactive) knight on a free vertex of your roads or ships.', when: 'Main phase (costs sheep, ore). Two knights per level.', params: [p('vertex', 'string', true, 'vertex id from legal.commands')], example: { type: 'HireKnight', vertex: '0,0|1,-1|1,0' } },
+  { type: 'ActivateKnight', summary: 'Cities & Knights: activate a knight so it counts against the barbarians and can act.', when: 'Main phase (costs wheat).', params: [p('vertex', 'string', true, 'your knight')], example: { type: 'ActivateKnight', vertex: '0,0|1,-1|1,0' } },
+  { type: 'PromoteKnight', summary: 'Cities & Knights: basic -> strong -> mighty (mighty needs politics level 3).', when: 'Main phase (costs sheep, ore; free during Smith).', params: [p('vertex', 'string', true, 'your knight')], example: { type: 'PromoteKnight', vertex: '0,0|1,-1|1,0' } },
+  { type: 'MoveKnight', summary: 'Cities & Knights: move an active knight along your roads and ships, or onto a weaker enemy knight to push it off. The knight becomes inactive.', when: 'Main phase.', params: [p('from', 'string', true, 'your active knight'), p('to', 'string', true, 'vertex id from legal.commands')], example: { type: 'MoveKnight', from: '0,0|1,-1|1,0', to: '0,1|1,0|1,1' } },
+  { type: 'ChaseRobber', summary: 'Cities & Knights: an active knight next to the robber chases it away (then you move it). The robber sleeps until the first barbarian attack.', when: 'Before rolling or in the main phase.', params: [p('vertex', 'string', true, 'your active knight next to the robber')], example: { type: 'ChaseRobber', vertex: '0,0|1,-1|1,0' } },
+  { type: 'BuildWall', summary: 'Cities & Knights: wall a city (+2 cards before discarding on a 7; the wall is lost if barbarians take the city).', when: 'Main phase (costs 2 brick). Three walls per player.', params: [p('vertex', 'string', true, 'your city')], example: { type: 'BuildWall', vertex: '0,0|1,-1|1,0' } },
+  { type: 'Improve', summary: 'Cities & Knights: raise a city improvement track one level. Level n costs n of the track commodity.', when: 'Main phase, with at least one city.', params: [p('track', 'string', true, `track: ${TRACKS.join(' | ')} (cloth, coin, paper)`)], example: { type: 'Improve', track: 'science' } },
+  { type: 'PlaceKnight', summary: 'Cities & Knights: set a displaced (or deserted) knight down on a free spot of your roads and ships.', when: 'When turn.pending asks you to place a knight.', params: [p('vertex', 'string', true, 'vertex id from legal.commands')], example: { type: 'PlaceKnight', vertex: '0,0|1,-1|1,0' } },
+  { type: 'GiveKnight', summary: 'Cities & Knights: the Deserter: choose which of your knights to give up.', when: 'When turn.pending asks you.', params: [p('vertex', 'string', true, 'your knight')], example: { type: 'GiveKnight', vertex: '0,0|1,-1|1,0' } },
+  { type: 'LoseCity', summary: 'Cities & Knights: the barbarians won and you contributed least: choose the city that falls back to a settlement (not a metropolis).', when: 'When turn.pending asks you.', params: [p('vertex', 'string', true, 'your city')], example: { type: 'LoseCity', vertex: '0,0|1,-1|1,0' } },
+  { type: 'PickProgressDeck', summary: 'Cities & Knights: take the top card of the deck you choose (tied barbarian defenders, or a progress-card treasure).', when: 'When turn.pending asks you.', params: [p('track', 'string', true, `deck: ${TRACKS.join(' | ')}`)], example: { type: 'PickProgressDeck', track: 'science' } },
+  { type: 'DiscardProgress', summary: 'Cities & Knights: you hold five progress cards: discard one.', when: 'When turn.pending asks you.', params: [p('card', 'string', true, 'a card in view.myProgress')], example: { type: 'DiscardProgress', card: 'spy' } },
+  { type: 'GiveCards', summary: 'Cities & Knights: hand over the cards a Wedding or Commercial Harbor asks of you (your choice which; legal.commands lists every option).', when: 'When turn.pending asks you.', params: [p('cards', BUNDLE, true, 'exactly the number asked, from your hand (a commodity for Commercial Harbor)')], example: { type: 'GiveCards', cards: { wood: 1, ore: 1 } } },
+  { type: 'TakeProgress', summary: 'Cities & Knights: the Spy: take one progress card from the player you looked at.', when: 'When turn.pending asks you; legal.commands lists the cards you can see.', params: [p('card', 'string', true, 'card id')], example: { type: 'TakeProgress', card: 'spy' } },
+  { type: 'ChooseMetropolis', summary: 'Cities & Knights: choose which city becomes the metropolis.', when: 'When turn.pending asks you.', params: [p('vertex', 'string', true, 'one of your cities')], example: { type: 'ChooseMetropolis', vertex: '0,0|1,-1|1,0' } },
+  {
+    type: 'PlayProgress',
+    summary: 'Cities & Knights: play a progress card from your hand.',
+    when: 'Main phase (the Alchemist: before you roll). Cards come from the event die gates; see view.myProgress. legal.commands lists every playable form of each card.',
+    params: [
+      p('card', 'string', true, 'card id'),
+      p('resource', 'string', false, 'resourceMonopoly (a resource), tradeMonopoly (a commodity), merchantFleet (any card), commercialHarbor (the resource you offer)'),
+      p('victim', 'string', false, 'masterMerchant, spy, deserter: the player'),
+      p('cards', BUNDLE, false, 'masterMerchant: the two cards you take from the victim'),
+      p('hexes', 'array of hex ids', false, 'inventor: the two hexes whose numbers swap (not 2, 12, 6, 8); merchant: [the hex]'),
+      p('edge', 'string', false, 'diplomat: the open road or ship to remove'),
+      p('vertex', 'string', false, 'engineer: your city to wall; intrigue: the enemy knight to push off'),
+      p('dice', 'array of 2 integers', false, 'alchemist: the dice you choose, each 1-6'),
+    ],
+    example: { type: 'PlayProgress', card: 'resourceMonopoly', resource: 'ore' },
+  },
   { type: 'BuyDevCard', summary: 'Buy a development card.', when: 'Main phase (costs sheep, wheat, ore).', params: [], example: { type: 'BuyDevCard' } },
   { type: 'PlayKnight', summary: 'Play a knight card (then move the robber).', when: 'Before rolling or in the main phase; one development card per turn.', params: [], example: { type: 'PlayKnight' } },
   { type: 'PlayRoadBuilding', summary: 'Play Road Building: build two roads for free.', when: 'Before rolling or in the main phase.', params: [], example: { type: 'PlayRoadBuilding' } },
@@ -81,7 +117,7 @@ export const COMMAND_DOCS: CommandDoc[] = [
     type: 'BankTrade',
     summary: 'Trade with the bank. The ratio (4, 3 or 2 to 1) is chosen automatically from your ports.',
     when: 'Main phase.',
-    params: [p('give', 'string', true, RES), p('get', 'string', true, RES)],
+    params: [p('give', 'string', true, CARD), p('get', 'string', true, CARD)],
     example: { type: 'BankTrade', give: 'wood', get: 'ore' },
   },
   {
@@ -192,7 +228,7 @@ export interface ApiDescription {
   messages: (MessageDoc & { available: boolean })[];
   commands: (CommandDoc & { legalNow: boolean; parameterizedNow: boolean })[];
   admin: AdminDoc[];
-  enums: { resources: readonly string[]; maps: { id: string; name: string; description: string }[]; rules: { id: string; description: string }[]; strategies: string[]; devCards: string[] };
+  enums: { resources: readonly string[]; commodities: readonly string[]; expansions: readonly string[]; maps: { id: string; name: string; description: string; requires?: string }[]; rules: { id: string; description: string }[]; strategies: string[]; devCards: string[] };
   /** Command types you may send right now (from the live legal list). */
   legalNow: { commands: string[]; parameterized: string[] };
 }
@@ -233,7 +269,9 @@ export function describeApi(ctx: DescribeContext): ApiDescription {
     admin: role === 'host' ? ADMIN_DOCS : [],
     enums: {
       resources: RESOURCES,
-      maps: MAPS.map((m) => ({ id: m.id, name: m.name, description: m.description })),
+      commodities: COMMODITIES,
+      expansions: EXPANSIONS,
+      maps: MAPS.map((m) => ({ id: m.id, name: m.name, description: m.description, ...(m.requires ? { requires: m.requires } : {}) })),
       rules: KNOWN_RULES.map((r) => ({ id: r.id, description: r.description })),
       strategies: ctx.strategies ?? [],
       devCards: ['knight', 'victoryPoint', 'roadBuilding', 'yearOfPlenty', 'monopoly'],

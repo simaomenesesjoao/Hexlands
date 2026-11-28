@@ -1,4 +1,4 @@
-import type { GameEvent, Resource } from '@hexlands/engine';
+import type { Card, GameEvent, ProgressCard } from '@hexlands/engine';
 import type { Update, Welcome } from './net.ts';
 
 export interface LogLine {
@@ -8,10 +8,14 @@ export interface LogLine {
 }
 
 export type Modal =
-  | { kind: 'bank'; give?: Resource }
-  | { kind: 'propose'; give: Record<Resource, number>; get: Record<Resource, number>; to: string[] }
-  | { kind: 'discard'; counts: Record<Resource, number> }
-  | { kind: 'yop'; first?: Resource }
+  | { kind: 'bank'; give?: Card }
+  | { kind: 'propose'; give: Record<Card, number>; get: Record<Card, number>; to: string[] }
+  | { kind: 'discard'; counts: Record<Card, number> }
+  | { kind: 'gold'; counts: Record<Card, number> }
+  | { kind: 'progress'; card: ProgressCard }
+  | { kind: 'decision' }
+  | { kind: 'alchemist'; d1: number; d2: number }
+  | { kind: 'yop'; first?: Card }
   | { kind: 'monopoly' }
   | { kind: 'steal' }
   | { kind: 'leave' }
@@ -36,7 +40,7 @@ export interface Fx {
   award: Record<string, number>;
   dev: number;
   won: number;
-  banner: { player: string; at: number } | null;
+  banner: { player: string; at: number; text: string } | null;
   /** Big on-board announcements (Longest Road / Largest Army changing hands). */
   notices: { text: string; icon: string; at: number; kind?: 'award' | 'threat' }[];
 }
@@ -58,6 +62,8 @@ export interface AppState {
   timer: Record<string, number>;
   dice: { d1: number; d2: number; player: string } | null;
   modal: Modal | null;
+  /** A knight or ship picked on the board, waiting for a destination click. */
+  select: { kind: 'knight' | 'ship' | 'inventor'; from: string } | null;
   notice: { text: string; kind: 'error' | 'info' } | null;
   rooms: RoomSummary[];
   info: { addresses: string[]; strategies: string[] } | null;
@@ -65,7 +71,7 @@ export interface AppState {
   name: string;
 }
 
-export const zeroBundle = (): Record<Resource, number> => ({ wood: 0, brick: 0, sheep: 0, wheat: 0, ore: 0 });
+export const zeroBundle = (): Record<Card, number> => ({ wood: 0, brick: 0, sheep: 0, wheat: 0, ore: 0, cloth: 0, coin: 0, paper: 0 });
 
 export function newState(): AppState {
   let name = '';
@@ -86,6 +92,7 @@ export function newState(): AppState {
     timer: {},
     dice: null,
     modal: null,
+    select: null,
     notice: null,
     rooms: [],
     info: null,

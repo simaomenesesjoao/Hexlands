@@ -4,7 +4,7 @@ import { $, h } from './dom.ts';
 import { describeEvent, fmtLeft } from './format.ts';
 import { Net, type Notice, type Update } from './net.ts';
 import { playBell, playDice, playFanfare, playTrade } from './sound.ts';
-import { newState, type LogLine, type Modal } from './state.ts';
+import { newState, zeroBundle, type LogLine, type Modal } from './state.ts';
 import { renderConnect, renderGame, renderLobby, renderModal, renderOverlay, type Actions } from './ui.ts';
 
 const state = newState();
@@ -145,12 +145,37 @@ function recordFx(events: GameEvent[], view: Update['view'], prev: Update['view'
       case 'RobberMoved':
         fx.robber = now;
         break;
+      case 'ShipBuilt':
+        fx.built[`e:${e.edge}`] = now;
+        break;
+      case 'ShipMoved':
+        fx.built[`e:${e.to}`] = now;
+        break;
+      case 'KnightHired':
+        fx.built[`k:${e.vertex}`] = now;
+        break;
+      case 'KnightMoved':
+        fx.built[`k:${e.to}`] = now;
+        break;
+      case 'BarbarianAttack':
+        fx.notices.push({ icon: e.won ? '🛡' : '🔥', text: e.won ? `The barbarians are beaten back! (${e.strength} vs ${e.defence})${e.defenders.length ? ` · ${name(e.defenders[0])} is Defender of Catan (+1)` : ''}` : `The barbarians attack and win (${e.strength} vs ${e.defence})${e.pillaged.length ? ` · ${e.pillaged.map(name).join(', ')} lose${e.pillaged.length === 1 && e.pillaged[0] !== me ? 's' : ''} a city` : ''}`, at: now, kind: e.won ? 'award' : 'threat' });
+        break;
+      case 'MetropolisChanged':
+        fx.award[e.player] = now;
+        fx.notices.push({ icon: '🏙', text: `${name(e.player)} ${e.player === me ? 'build' : 'builds'} a metropolis (+2 points)`, at: now });
+        break;
+      case 'TreasureTaken':
+        fx.notices.push({ icon: '💎', text: `${name(e.player)} ${e.player === me ? 'find' : 'finds'} a treasure!`, at: now });
+        break;
+      case 'HexDiscovered':
+        fx.built[`h:${e.hex}`] = now;
+        break;
       case 'ResourcesProduced':
         for (const [player, gain] of Object.entries(e.gains)) for (const [res, n] of Object.entries(gain)) if (n) fx.gains.push({ player, res, n, at: now });
         break;
       case 'TurnStarted':
         fx.rows[e.player] = { kind: 'turn', at: now };
-        if (e.player === me) fx.banner = { player: e.player, at: now };
+        if (e.player === me) fx.banner = { player: e.player, at: now, text: "It's your turn" };
         break;
       case 'TradeCompleted':
         fx.rows[e.from] = { kind: 'trade', at: now };
@@ -212,6 +237,8 @@ function recordFx(events: GameEvent[], view: Update['view'], prev: Update['view'
   for (const k of Object.keys(fx.rows)) if (now - fx.rows[k].at > 8000) delete fx.rows[k];
 }
 
+const DECISIONS = ['GiveCards', 'TakeProgress', 'PickProgressDeck', 'DiscardProgress'];
+
 function ingest(u: Update): void {
   const prev = state.update?.view;
   const name = (id: string) => u.view.players.find((p) => p.id === id)?.name ?? id;
@@ -246,12 +273,17 @@ function ingest(u: Update): void {
       }, 2600);
     }
   }
+  if (fresh.length || !prev) armIdleBanner();
   // Close modals whose purpose has passed.
   const m = state.modal;
   if (m) {
     const legal = u.legal;
     const spec = legal.parameterized.some((p) => p.type === 'Discard');
     if (m.kind === 'discard' && !spec) state.modal = null;
+    if (m.kind === 'gold' && !legal.parameterized.some((p) => p.type === 'ChooseGold')) state.modal = null;
+    if (m.kind === 'decision' && !legal.commands.some((c) => DECISIONS.includes(c.type))) state.modal = null;
+    if (m.kind === 'alchemist' && !legal.commands.some((c) => c.type === 'PlayProgress' && c.card === 'alchemist')) state.modal = null;
+    if (m.kind === 'progress' && !legal.commands.some((c) => c.type === 'PlayProgress' && c.card === m.card)) state.modal = null;
     if (m.kind === 'steal' && !legal.commands.some((c) => c.type === 'StealFrom')) state.modal = null;
     if (m.kind === 'bank' && !legal.commands.some((c) => c.type === 'BankTrade')) state.modal = null;
     if (m.kind === 'propose' && !legal.parameterized.some((p) => p.type === 'ProposeTrade')) state.modal = null;
@@ -261,7 +293,23 @@ function ingest(u: Update): void {
   if (!state.modal && u.legal.commands.some((c) => c.type === 'StealFrom')) state.modal = { kind: 'steal' };
   // The discard prompt pops up by itself.
   if (!state.modal && u.legal.parameterized.some((p) => p.type === 'Discard')) {
-    state.modal = { kind: 'discard', counts: { wood: 0, brick: 0, sheep: 0, wheat: 0, ore: 0 } };
+    state.modal = { kind: 'discard', counts: zeroBundle() };
+  }
+  // Decisions that need a pick from a list (cards to give, a progress card to take or discard) pop up by themselves.
+  if (!state.modal && u.legal.commands.some((c) => DECISIONS.includes(c.type))) state.modal = { kind: 'decision' };
+  // So does the gold picker (Seafarers).
+  if (!state.modal && u.legal.parameterized.some((p) => p.type === 'ChooseGold')) {
+    state.modal = { kind: 'gold', counts: zeroBundle() };
+  }
+  // A picked knight or ship is only a pick for as long as it can still do something.
+  if (state.select) {
+    const sel = state.select;
+    const live = u.legal.commands.some((c) => {
+      const x = c as { from?: string; vertex?: string };
+      if (sel.kind === 'inventor') return u.legal.parameterized.some((p) => p.type === 'Inventor');
+      return sel.kind === 'ship' ? c.type === 'MoveShip' && x.from === sel.from : ['MoveKnight', 'ActivateKnight', 'PromoteKnight', 'ChaseRobber'].includes(c.type) && (x.from ?? x.vertex) === sel.from;
+    });
+    if (!live || (prev && prev.turn?.player !== u.view.turn?.player)) state.select = null;
   }
 }
 
@@ -277,7 +325,13 @@ const actions: Actions = {
     net.join({ name, room: code.toUpperCase() });
   },
   command(cmd) {
+    state.select = null;
+    armIdleBanner();
     net.command(cmd);
+  },
+  select(sel) {
+    state.select = sel;
+    render();
   },
   addBot(strategy) {
     net.addBot(strategy);
@@ -352,6 +406,23 @@ function restoreInputs(saved: ReturnType<typeof snapshotInputs>) {
       }
     }
   }
+}
+
+const IDLE_BANNER_MS = 25_000;
+let idleTimer: number | undefined;
+/** (Re)start the inactivity clock: if it is still my turn after 25s without activity, flash "It's still your turn". */
+function armIdleBanner(): void {
+  window.clearTimeout(idleTimer);
+  const v = state.update?.view;
+  if (!v || v.phase !== 'playing' || v.turn?.player !== v.me) return;
+  idleTimer = window.setTimeout(() => {
+    const cur = state.update?.view;
+    if (!cur || cur.phase !== 'playing' || cur.turn?.player !== cur.me) return;
+    state.fx.banner = { player: cur.me, at: Date.now(), text: "It's still your turn" };
+    render();
+    window.setTimeout(render, 1050);
+    armIdleBanner();
+  }, IDLE_BANNER_MS);
 }
 
 let renderQueued = false;

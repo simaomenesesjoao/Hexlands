@@ -7,13 +7,13 @@ describe('lobby settings', () => {
   it('only the host can change them, only in the lobby, and only within range', () => {
     const g = lobby(3);
     expect(expectReject(g, { type: 'SetSettings', player: 'p2', victoryPoints: 8 })).toMatch(/host/);
-    expect(expectReject(g, { type: 'SetSettings', player: 'p1', victoryPoints: 99 })).toMatch(/from 5 to 15/);
+    expect(expectReject(g, { type: 'SetSettings', player: 'p1', victoryPoints: 99 })).toMatch(/from 5 to 20/);
     expect(expectReject(g, { type: 'SetSettings', player: 'p1', discardLimit: 2 })).toMatch(/from 4 to 20/);
     expect(expectReject(g, { type: 'SetSettings', player: 'p1', discardLimit: 7.5 })).toMatch(/whole number/);
     expect(expectReject(g, { type: 'SetSettings', player: 'p1', map: 'nowhere' })).toMatch(/unknown map/);
     expect(expectReject(g, { type: 'SetSettings', player: 'p1' })).toMatch(/nothing/);
     run(g, { type: 'SetSettings', player: 'p1', victoryPoints: 12, discardLimit: 9, map: 'atoll' });
-    expect(viewFor(g.state, 'p2').settings).toEqual({ discardLimit: 9, turnSeconds: 60, victoryPoints: 12, map: 'atoll', vpToWin: 12 });
+    expect(viewFor(g.state, 'p2').settings).toEqual({ discardLimit: 9, turnSeconds: 60, victoryPoints: 12, map: 'atoll', vpToWin: 12, expansions: [] });
     run(g, { type: 'StartGame', player: 'p1' });
     expect(expectReject(g, { type: 'SetSettings', player: 'p1', victoryPoints: 8 })).toMatch(/lobby/);
   });
@@ -75,11 +75,11 @@ describe('lobby settings', () => {
 });
 
 describe('maps', () => {
-  it('lists classic first plus two more', () => {
-    expect(MAPS.map((m) => m.id)).toEqual(['classic', 'atoll', 'longlands']);
+  it('lists classic first, two more, and the Seafarers map', () => {
+    expect(MAPS.map((m) => m.id)).toEqual(['classic', 'atoll', 'longlands', 'treasure-islands']);
   });
 
-  for (const spec of MAPS) {
+  for (const spec of MAPS.filter((m) => !m.cells)) {
     describe(spec.name, () => {
       for (let seed = 1; seed <= 25; seed++) {
         it(`seed ${seed} is a legal board`, () => {

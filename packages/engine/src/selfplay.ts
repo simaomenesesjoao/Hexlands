@@ -3,8 +3,9 @@ import { decide } from './decide.ts';
 import { stateHash } from './hash.ts';
 import { legalCommands, playersToAct } from './legal.ts';
 import { applyEvent, initialState, replay } from './reducer.ts';
-import { RESOURCES, type Command, type GameEvent, type GameState, type PlayerId, type SettingsPatch } from './types.ts';
+import { CARDS, type Command, type GameEvent, type GameState, type PlayerId, type SettingsPatch } from './types.ts';
 import { mulberry32, type Rng } from './rng.ts';
+import { bankSize } from './resources.ts';
 import { longestRoadLength, player, topo } from './rules.ts';
 import { viewFor } from './views.ts';
 
@@ -122,14 +123,14 @@ export function checkInvariants(s: GameState, level: 'full' | 'structural' = 'fu
     throw new Error(`invariant violated: ${m}`);
   };
   if (s.phase === 'lobby') return;
-  for (const r of RESOURCES) {
+  for (const r of CARDS) {
     let sum = s.bank[r];
     if (s.bank[r] < 0) fail(`bank ${r} negative`);
     for (const p of s.players) {
       if (p.hand[r] < 0) fail(`${p.id} has negative ${r}`);
       sum += p.hand[r];
     }
-    if (sum !== 19) fail(`resource ${r} not conserved: ${sum}`);
+    if (sum !== bankSize(r)) fail(`resource ${r} not conserved: ${sum}`);
   }
   for (const p of s.players) {
     let settlements = 0;
@@ -141,6 +142,15 @@ export function checkInvariants(s: GameState, level: 'full' | 'structural' = 'fu
     }
     const roads = Object.values(s.roads).filter((o) => o === p.id).length;
     if (p.pieces.road + roads !== 15) fail(`${p.id} road pieces off`);
+    if (p.pieces.ship + Object.values(s.ships).filter((o) => o === p.id).length !== 15) fail(`${p.id} ship pieces off`);
+    if (p.pieces.wall + Object.keys(s.walls).filter((v) => s.buildings[v]?.owner === p.id).length !== 3) fail(`${p.id} wall pieces off`);
+    for (const v of Object.keys(s.walls)) if (s.buildings[v]?.kind !== 'city') fail(`wall without a city at ${v}`);
+    for (const v of Object.keys(s.knights)) {
+      if (s.buildings[v]) fail(`knight on a building at ${v}`);
+    }
+    for (const level of [1, 2, 3]) {
+      if (Object.values(s.knights).filter((k) => k.owner === p.id && k.level === level).length > 2) fail(`${p.id} has too many level ${level} knights`);
+    }
     if (p.pieces.settlement + settlements !== 5) fail(`${p.id} settlement pieces off`);
     if (p.pieces.city + cities !== 4) fail(`${p.id} city pieces off`);
     if (p.pieces.road < 0 || p.pieces.settlement < 0 || p.pieces.city < 0) fail(`${p.id} negative pieces`);
@@ -177,6 +187,10 @@ export function checkInvariants(s: GameState, level: 'full' | 'structural' = 'fu
   if (s.devDeck.length + devInHands > 25) fail('too many dev cards');
   if (s.trades.length > 0 && s.turn && s.turn.step !== 'main') fail('trade pending outside main step');
   if (s.turn && s.turn.step === 'discard' && Object.keys(s.turn.discards).length === 0) fail('empty discard step');
+  if (s.turn && s.turn.step === 'choice' && !(s.turn.pending && s.turn.pending.length > 0)) fail('choice step without a decision waiting');
+  if (s.turn && s.turn.step !== 'choice' && s.turn.pending && s.turn.pending.length > 0) fail('decision waiting outside the choice step');
+  if (s.turn && s.turn.step === 'gold' && Object.keys(s.turn.gold ?? {}).length === 0) fail('empty gold step');
+  for (const t of s.tiles) if (t.hidden && t.terrain !== 'sea' && Object.keys(s.buildings).some((v) => topo(s).vertexHexes[v].includes(t.id))) fail(`building next to the fog at ${t.id}`);
 }
 
 export function checkReplay(events: readonly GameEvent[], state: GameState): void {

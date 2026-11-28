@@ -3,8 +3,11 @@ import {
   KNOWN_RULES,
   MAPS,
   VICTORY_POINTS_RANGE,
+  TRACKS,
   hexCenter,
+  type Card,
   type Command,
+  type Expansion,
   type LegalActions,
   type PlayerView,
   type Resource,
@@ -17,10 +20,14 @@ import {
   COLOR_HEX,
   DEV_HELP,
   DEV_NAME, DEV_ICON,
+  KNIGHT_NAME,
+  PROGRESS_INFO,
   RESOURCE_ORDER,
   RES_ICON,
   RES_NAME,
+  TRACK_INFO,
   bundleText,
+  cardOrder,
   fmtLeft,
 } from './format.ts';
 import { fxAge, zeroBundle, type AppState, type Modal } from './state.ts';
@@ -33,6 +40,7 @@ export interface Actions {
   kick(id: string): void;
   leave(): void;
   setModal(m: Modal | null): void;
+  select(sel: { kind: 'knight' | 'ship' | 'inventor'; from: string } | null): void;
   admin(req: Record<string, unknown>): void;
   chat(text: string): void;
   rerender(): void;
@@ -58,6 +66,12 @@ function die(n: number): HTMLElement {
   return el;
 }
 const has = (legal: LegalActions, type: Command['type']) => legal.commands.some((c) => c.type === type);
+const withExp = (view: PlayerView, x: Expansion) => view.settings.expansions.includes(x);
+const EXPANSION_INFO: { id: Expansion; name: string; icon: string; blurb: string }[] = [
+  { id: 'seafarers', name: 'Seafarers', icon: '⛵', blurb: 'Build ships, sail to new islands for bonus points, find gold and treasure. Unlocks the Treasure Islands map.' },
+  { id: 'citiesKnights', name: 'Cities & Knights', icon: '🏰', blurb: 'Commodities, city improvements, knights and progress cards, with barbarians sailing in. Replaces development cards.' },
+];
+const BANK_SIZE = (c: Card) => (c === 'cloth' || c === 'coin' || c === 'paper' ? 12 : 19);
 const cmdsOf = <T extends Command['type']>(legal: LegalActions, type: T) =>
   legal.commands.filter((c) => c.type === type) as Extract<Command, { type: T }>[];
 
@@ -155,6 +169,7 @@ const PREVIEW_FILL = ['#4aa84a', '#9fd348', '#f5c24a', '#e8733a', '#bfc1c0'];
 
 /** Large flat preview of a map layout (no resources: just the shape of the land). */
 function mapIcon(spec: (typeof MAPS)[number]): string {
+  if (spec.cells) return layoutIcon(spec.cells());
   const coords = spec.coords();
   const pts = coords.map(([q, r]) => hexCenter(q, r));
   const xs = pts.map((p) => p.x), ys = pts.map((p) => p.y);
@@ -169,6 +184,21 @@ function mapIcon(spec: (typeof MAPS)[number]): string {
   const desertIdx = new Set(pts.map((p, i) => ({ i, d: Math.hypot(p.x - mid.x, p.y - mid.y) })).sort((a, b) => a.d - b.d).slice(0, spec.deserts).map((x) => x.i));
   const body = pts.map((p, i) => `<polygon points="${poly(p)}" fill="${desertIdx.has(i) ? '#ebe1b9' : PREVIEW_FILL[(i * 3) % PREVIEW_FILL.length]}" stroke="#f0d79a" stroke-width="0.18" stroke-linejoin="round"/>`).join('');
   return `<svg viewBox="${(minX - 0.2).toFixed(2)} ${(minY - 0.2).toFixed(2)} ${(maxX - minX + 0.4).toFixed(2)} ${(maxY - minY + 0.4).toFixed(2)}" class="map-icon" aria-hidden="true">${body}</svg>`;
+}
+
+/** Preview of the Treasure Islands: the home island in green, the fogged treasure islands pale, over open sea. */
+function layoutIcon(layout: { q: number; r: number; kind: string }[]): string {
+  const cells = layout.map((c) => ({ ...c, p: hexCenter(c.q, c.r) }));
+  const xs = cells.map((c) => c.p.x), ys = cells.map((c) => c.p.y);
+  const minX = Math.min(...xs) - 1, maxX = Math.max(...xs) + 1, minY = Math.min(...ys) - 1, maxY = Math.max(...ys) + 1;
+  const poly = (c: { x: number; y: number }) =>
+    [0, 1, 2, 3, 4, 5].map((i) => {
+      const a = ((60 * i - 30) * Math.PI) / 180;
+      return `${(c.x + 0.94 * Math.cos(a)).toFixed(2)},${(c.y + 0.94 * Math.sin(a)).toFixed(2)}`;
+    }).join(' ');
+  const fill: Record<string, string> = { h: '#4aa84a', t: '#c9d6e0' };
+  const body = cells.filter((c) => c.kind !== 's').map((c) => `<polygon points="${poly(c.p)}" fill="${fill[c.kind]}" stroke="#f0d79a" stroke-width="0.18" stroke-linejoin="round"/>`).join('');
+  return `<svg viewBox="${(minX - 0.2).toFixed(2)} ${(minY - 0.2).toFixed(2)} ${(maxX - minX + 0.4).toFixed(2)} ${(maxY - minY + 0.4).toFixed(2)}" class="map-icon sea-preview" aria-hidden="true">${body}</svg>`;
 }
 
 /**
@@ -203,12 +233,24 @@ function settingsCard(view: PlayerView, isHost: boolean, a: Actions): HTMLElemen
     input.addEventListener('change', () => a.command({ type: 'SetSettings', [key]: Number(input.value) }));
     return h('label', { class: 'setting' }, h('div', { class: 'setting-head' }, h('span', {}, label), out), input, h('div', { class: 'muted', style: { fontSize: '12px' } }, hint));
   };
+  const exps = cfg.expansions;
+  const toggleExp = (id: Expansion, on: boolean) => a.command({ type: 'SetSettings', expansions: on ? [...exps, id] : exps.filter((x) => x !== id) });
   return h('div', { class: 'card', id: 'settings' },
     h('h3', {}, 'Game settings'),
+    h('div', { class: 'expansions' },
+      EXPANSION_INFO.map((x) =>
+        h('label', { class: `exp${exps.includes(x.id) ? ' on' : ''}`, 'data-exp': x.id, title: x.blurb },
+          h('input', { type: 'checkbox', id: `exp-${x.id}`, checked: exps.includes(x.id) || undefined, disabled: !isHost, onChange: (e: Event) => toggleExp(x.id, (e.target as HTMLInputElement).checked) }),
+          h('span', { class: 'exp-ico' }, x.icon),
+          h('span', {}, h('b', {}, x.name), h('span', { class: 'muted' }, x.blurb)),
+        ),
+      ),
+    ),
     h('div', { class: 'maps' },
       MAPS.map((m) => {
-        const tile = h('button', { class: `map-tile${cfg.map === m.id ? ' selected' : ''}`, 'data-map': m.id, disabled: !isHost, title: m.description, onClick: () => a.command({ type: 'SetSettings', map: m.id }) },
-          h('div', { class: 'map-icon-wrap' }), h('b', {}, m.name), h('span', { class: 'muted' }, m.description));
+        const locked = !!m.requires && !exps.includes(m.requires);
+        const tile = h('button', { class: `map-tile${cfg.map === m.id ? ' selected' : ''}${locked ? ' locked' : ''}`, 'data-map': m.id, disabled: !isHost || locked, title: locked ? `Needs the ${EXPANSION_INFO.find((x) => x.id === m.requires)?.name} expansion: switch it on above` : m.description, onClick: () => a.command({ type: 'SetSettings', map: m.id }) },
+          h('div', { class: 'map-icon-wrap' }), h('b', {}, m.name), h('span', { class: 'muted' }, locked ? `Needs ${EXPANSION_INFO.find((x) => x.id === m.requires)?.name}` : m.description));
         (tile.querySelector('.map-icon-wrap') as HTMLElement).innerHTML = mapIcon(m);
         return tile;
       }),
@@ -240,7 +282,8 @@ export function prompt(view: PlayerView, legal: LegalActions): { text: string; m
   if (view.phase === 'finished') return { text: `${view.winner ? name(view.winner) : 'Someone'} won the game!`, mine: false };
   if (view.setup) {
     const cur = view.setup.currentPlayer;
-    const what = view.setup.expect === 'settlement' ? 'a settlement' : 'a road next to the new settlement';
+    const second = view.setup.round === 2 && withExp(view, 'citiesKnights');
+    const what = view.setup.expect === 'settlement' ? (second ? 'a city (your second piece is a city)' : 'a settlement') : `a road next to the new ${second ? 'city' : 'settlement'}${withExp(view, 'seafarers') ? ' (on the coast a ship will do)' : ''}`;
     return cur === view.me ? { text: `Place ${what}`, mine: true } : { text: `${name(cur)} is placing ${what}…`, mine: false };
   }
   const t = view.turn;
@@ -254,8 +297,34 @@ export function prompt(view: PlayerView, legal: LegalActions): { text: string; m
       if (need !== undefined) return { text: `A 7 was rolled: discard ${need} cards`, mine: true };
       return { text: `Waiting for ${Object.keys(t.discards).map(name).join(', ')} to discard…`, mine: false };
     }
-    case 'robber':
-      return mine ? { text: 'Move the robber: click a hex', mine } : { text: `${name(t.player)} is moving the robber…`, mine };
+    case 'gold': {
+      const need = t.gold?.[view.me];
+      if (need !== undefined) return { text: `Gold! Choose ${need} free resource${need === 1 ? '' : 's'}`, mine: true };
+      return { text: `Waiting for ${Object.keys(t.gold ?? {}).map(name).join(', ')} to choose gold…`, mine: false };
+    }
+    case 'choice': {
+      const pend = t.pending?.[0];
+      if (!pend) return { text: '', mine: false };
+      const who = pend.player === view.me;
+      const nm = name(pend.player);
+      const text: Record<string, [string, string]> = {
+        place: ['Set your knight down on one of the highlighted spots', `${nm} is placing a knight…`],
+        giveKnight: ['Deserter! Choose one of your knights to give up (click it)', `${nm} must give up a knight…`],
+        loseCity: ['The barbarians won: choose a city to fall back to a settlement (click it)', `${nm} is choosing a city to lose…`],
+        progressPick: ['Choose a deck to take a progress card from', `${nm} is choosing a progress card…`],
+        progressOverflow: ['You hold five progress cards: discard one', `${nm} must discard a progress card…`],
+        giveCards: [pend.kind === 'giveCards' && pend.commodityOnly ? 'Commercial Harbor: give one commodity for the resource offered' : `Give ${pend.kind === 'giveCards' ? pend.count : 0} cards of your choice`, `${nm} is choosing cards to give…`],
+        spy: ['Spy: take one of their progress cards', `${nm} is looking at ${pend.kind === 'spy' ? name(pend.victim) : ''}'s progress cards…`],
+        metropolis: ['Choose the city that becomes the metropolis (click it)', `${nm} is choosing a metropolis…`],
+        pick: [`Treasure! Choose ${pend.kind === 'pick' ? pend.count : 0} free resource${pend.kind === 'pick' && pend.count === 1 ? '' : 's'}`, `${nm} is choosing a prize…`],
+      };
+      const [mineText, otherText] = text[pend.kind];
+      return who ? { text: mineText, mine: true } : { text: otherText, mine: false };
+    }
+    case 'robber': {
+      const sea = view.tiles.some((x) => x.terrain === 'sea');
+      return mine ? { text: sea ? 'Move the robber (a land hex) or the pirate (a sea hex): click a hex' : 'Move the robber: click a hex', mine } : { text: `${name(t.player)} is moving the robber…`, mine };
+    }
     case 'steal':
       return mine ? { text: 'Choose who to steal from', mine } : { text: `${name(t.player)} is choosing a victim…`, mine };
     case 'roadBuilding':
@@ -272,32 +341,42 @@ export function renderGame(s: AppState, a: Actions): HTMLElement {
   const { view, legal } = u;
   const name = (id: string) => view.players.find((p) => p.id === id)?.name ?? id;
   const pr = prompt(view, legal);
+  const ck = withExp(view, 'citiesKnights');
+  const sf = withExp(view, 'seafarers');
   const currentPlayer = view.setup?.currentPlayer ?? view.turn?.player;
   const isHost = view.hostId === view.me;
 
   // The dice are the roll button: clickable on my turn when a roll is due. They always show, as blanks before the first roll.
   const canRoll = has(legal, 'RollDice');
-  const tumbleAt = fxAge(s.fx.dice, 800);
+  const tumbleAt = fxAge(s.fx.dice, 1200);
   const dice = h('div', {
     class: `dice${canRoll ? ' rollable' : ''}${s.dice ? '' : ' blank'}${tumbleAt === null ? '' : ' tumble'}`,
     id: 'dice',
     style: tumbleAt === null ? undefined : { animationDelay: `-${tumbleAt}ms`, '--d': `-${tumbleAt}ms` },
     title: canRoll ? 'Click to roll the dice' : s.dice ? `Last roll: ${s.dice.d1 + s.dice.d2} (${name(s.dice.player)})` : 'The dice',
     ...(canRoll ? { role: 'button', tabindex: 0, 'aria-label': 'Roll the dice', onClick: () => a.command({ type: 'RollDice' }), onKeydown: (e: KeyboardEvent) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); a.command({ type: 'RollDice' }); } } } : {}),
-  }, die(s.dice?.d1 ?? 6), die(s.dice?.d2 ?? 6));
+  }, die(s.dice?.d1 ?? 6), die(s.dice?.d2 ?? 6), ck && eventDie(view));
   const boardWrap = h('div', { class: 'board-wrap', id: 'board' });
-  boardWrap.innerHTML = renderBoardSvg(view, legal, { flash: s.flash, fx: s.fx });
+  boardWrap.innerHTML = renderBoardSvg(view, legal, { flash: s.flash, fx: s.fx, select: s.select });
   boardWrap.append(dice);
+  const selectBar = pickBar(s, view, legal, a);
+  if (selectBar) boardWrap.append(selectBar);
   const turnClock = clock(s, view);
   if (turnClock) boardWrap.append(turnClock);
   s.fx.notices.forEach((n, i) => {
     const age = fxAge(n.at, 4200);
     if (age !== null) boardWrap.append(h('div', { class: `award-banner${n.kind === 'threat' ? ' threat' : ''}`, style: { '--fx-d': `-${age}ms`, top: `${96 + i * 62}px` } }, h('span', { class: 'ico' }, n.icon), n.text));
   });
-  const bannerAge = s.fx.banner ? fxAge(s.fx.banner.at, 1800) : null;
-  if (bannerAge !== null) boardWrap.append(h('div', { class: 'turn-banner', style: { '--fx-d': `-${bannerAge}ms` } }, 'Your turn!'));
+  const bannerAge = s.fx.banner ? fxAge(s.fx.banner.at, 1000) : null;
+  if (bannerAge !== null) boardWrap.append(h('div', { class: 'turn-banner', style: { '--fx-d': `-${bannerAge}ms` } }, s.fx.banner?.text ?? "It's your turn"));
   if (view.trades.length > 0) boardWrap.append(h('div', { class: 'trade-stack' }, view.trades.map((t, i) => tradePanel(view, legal, a, t, i === 0))));
   boardWrap.addEventListener('click', (e) => {
+    const pick = (e.target as Element).closest('[data-select]');
+    if (pick) {
+      const sel = JSON.parse(pick.getAttribute('data-select')!) as NonNullable<AppState['select']>;
+      if (sel.kind === 'inventor' && s.select?.kind === 'inventor' && s.select.from !== sel.from) return a.command({ type: 'PlayProgress', card: 'inventor', hexes: [s.select.from, sel.from] });
+      return a.select(s.select && s.select.kind === sel.kind && s.select.from === sel.from ? null : sel);
+    }
     const el = (e.target as Element).closest('[data-cmd]');
     if (!el) return;
     a.command(JSON.parse(el.getAttribute('data-cmd')!));
@@ -339,9 +418,13 @@ export function renderGame(s: AppState, a: Actions): HTMLElement {
           h('div', { class: 'name' }, p.name, p.id === view.me && h('span', { class: 'muted' }, ' (you)'), ' ', p.kind !== 'human' && h('span', { class: 'badge', title: p.kind === 'bot' ? 'Played by a built-in bot' : 'Played by an external bot over the API' }, p.kind === 'bot' ? 'bot' : 'ext')),
           h('div', { class: 'stats' },
             h('span', { title: 'Resource cards', class: 'cards' }, `🂠 ${p.handCount}`, gainAge !== null && h('span', { class: 'pl-gain', style: { '--fx-d': `-${gainAge}ms` } }, `+${gained.reduce((n, x) => n + x.n, 0)}`)),
-            h('span', { title: 'Development cards' }, `🃏 ${p.devCount}`),
-            h('span', { class: 'stat-knights', title: 'Knights played (3 or more can win Largest Army)' }, `⚔ ${p.knightsPlayed}`),
-            h('span', { class: 'stat-road', title: 'Longest continuous road (5 or more can win Longest Road)' }, `🛣 ${p.roadLength}`),
+            !ck && h('span', { title: 'Development cards' }, `🃏 ${p.devCount}`),
+            !ck && h('span', { class: 'stat-knights', title: 'Knights played (3 or more can win Largest Army)' }, `⚔ ${p.knightsPlayed}`),
+            h('span', { class: 'stat-road', title: sf ? 'Longest continuous route of roads and ships (5 or more can win Longest Road)' : 'Longest continuous road (5 or more can win Longest Road)' }, `🛣 ${p.roadLength}`),
+            sf && h('span', { class: 'stat-ships', title: 'Ships built' }, `⛵ ${15 - p.ships}`),
+            ck && h('span', { class: 'stat-strength', title: 'Strength of active knights (basic 1, strong 2, mighty 3): what the barbarians must get past' }, `🛡 ${p.knightStrength}`),
+            ck && h('span', { class: 'stat-improve', title: `City improvements: trade ${p.improvements.trade}, politics ${p.improvements.politics}, science ${p.improvements.science}` }, TRACKS.map((t) => `${TRACK_INFO[t].icon}${p.improvements[t]}`).join(' ')),
+            ck && h('span', { title: 'Progress cards in hand' }, `📜 ${p.progressCount}`),
           ),
           (view.longestRoad.player === p.id || view.largestArmy.player === p.id) && h('div', { class: `award${awardAge === null ? '' : ' fx-award'}`, style: awardAge === null ? undefined : { '--fx-d': `-${awardAge}ms` }, title: 'Each award is worth 2 victory points' },
             view.longestRoad.player === p.id && `🛣 Longest road (${view.longestRoad.length}) `,
@@ -359,7 +442,7 @@ export function renderGame(s: AppState, a: Actions): HTMLElement {
   );
 
   const hand = h('div', { class: 'panel', id: 'hand' },
-    h('div', { class: 'hand' }, RESOURCE_ORDER.map((r) => {
+    h('div', { class: `hand${ck ? ' wide' : ''}` }, cardOrder(ck).map((r) => {
       const g = s.fx.gains.filter((x) => x.player === view.me && x.res === r && fxAge(x.at, 1500) !== null);
       const age = g.length ? fxAge(g[0].at, 1500)! : null;
       return h('div', { class: `res${view.myHand[r] ? '' : ' zero'}${age === null ? '' : ' fx-gain'}`, 'data-res': r, title: RES_NAME[r], style: age === null ? undefined : { '--fx-d': `-${age}ms` } },
@@ -374,9 +457,9 @@ export function renderGame(s: AppState, a: Actions): HTMLElement {
 
   // Cards of each type that players hold in total (the bank starts with 19 of each, so it is public) and what the bank has left.
   const inPlay = h('div', { class: 'panel', id: 'resources-in-play' },
-    RESOURCE_ORDER.map((r) => {
+    cardOrder(ck).map((r) => {
       const bank = view.bank[r];
-      const held = Math.max(0, 19 - bank);
+      const held = Math.max(0, BANK_SIZE(r) - bank);
       return h('div', { class: 'rip', 'data-res': r, title: `${RES_NAME[r]}: ${held} in players' hands, ${bank} left in the bank` },
         h('span', { class: 'i' }, RES_ICON[r]), h('b', { class: 'left' }, String(bank)));
     }),
@@ -387,8 +470,98 @@ export function renderGame(s: AppState, a: Actions): HTMLElement {
     s.notice && h('div', { class: `notice toast ${s.notice.kind}`, id: 'toast' }, s.notice.text),
     h('div', { class: 'game' },
       h('div', { class: 'main' }, boardWrap, h('div', { class: 'bottom' }, hand, actions)),
-      h('div', { class: 'side' }, logPanel, inPlay, players, turnbar),
+      h('div', { class: 'side' }, logPanel, inPlay, ck && ckPanel(view, legal, a), players, turnbar),
     ),
+  );
+}
+
+/** The event die of Cities & Knights: a barbarian ship, or a coloured gate (which hands out progress cards). */
+function eventDie(view: PlayerView): HTMLElement {
+  const face = view.turn?.rolled ? view.turn.event : undefined;
+  const info = face && face !== 'ship' ? TRACK_INFO[face] : null;
+  return h('span', {
+    class: `event-die${face ? ` ev-${face}` : ' blank'}`,
+    id: 'event-die',
+    title: !face ? 'The event die: a barbarian ship, or a coloured gate that gives progress cards' : face === 'ship' ? 'Barbarian ship: the barbarians move one step closer' : `${info!.name} gate: players with enough ${info!.name} improvements draw a progress card`,
+    style: info ? { background: info.color } : undefined,
+  }, face === 'ship' ? '⛵' : face ? '🏰' : '?');
+}
+
+/** Bar shown over the board while a knight or ship is picked: what it can do, and how to give it a destination. */
+function pickBar(s: AppState, view: PlayerView, legal: LegalActions, a: Actions): HTMLElement | null {
+  const sel = s.select;
+  if (!sel) return null;
+  const strip = stripPlayerCmd;
+  if (sel.kind === 'ship') {
+    if (!legal.commands.some((c) => c.type === 'MoveShip' && c.from === sel.from)) return null;
+    return h('div', { class: 'pick-bar', id: 'pick-bar' }, h('span', {}, '⛵ Click a highlighted edge to move this ship'), h('button', { class: 'small', onClick: () => a.select(null) }, 'Cancel'));
+  }
+  const k = view.knights[sel.from];
+  if (!k) return null;
+  const mine = (type: string) => legal.commands.find((c) => c.type === type && ((c as { vertex?: string }).vertex === sel.from)) as Command | undefined;
+  const act = mine('ActivateKnight');
+  const promote = mine('PromoteKnight');
+  const chase = mine('ChaseRobber');
+  const moves = legal.commands.filter((c) => c.type === 'MoveKnight' && c.from === sel.from).length;
+  return h('div', { class: 'pick-bar', id: 'pick-bar' },
+    h('b', {}, `🛡️ ${KNIGHT_NAME[k.level]} (${k.active ? 'active' : 'inactive'})`),
+    act && h('button', { class: 'small primary', 'data-act': 'activate', title: 'Activate: it counts against the barbarians and can act. Costs 1 wheat.', onClick: () => a.command(strip(act)) }, 'Activate 🌾'),
+    promote && h('button', { class: 'small', 'data-act': 'promote', title: `Promote to ${KNIGHT_NAME[k.level + 1].toLowerCase()}`, onClick: () => a.command(strip(promote)) }, `Promote${(view.turn?.freePromotions ?? 0) > 0 ? ' (free)' : ' 🐑⛰️'}`),
+    chase && h('button', { class: 'small', 'data-act': 'chase', title: 'Chase the robber off this hex (the knight becomes inactive)', onClick: () => a.command(strip(chase)) }, 'Chase robber'),
+    moves > 0 && h('span', { class: 'muted' }, 'or click a highlighted spot to move'),
+    h('button', { class: 'small', onClick: () => a.select(null) }, 'Close'),
+  );
+}
+
+/** Cities & Knights panel: barbarians, city improvements, progress cards. */
+function ckPanel(view: PlayerView, legal: LegalActions, a: Actions): HTMLElement {
+  const b = view.barbarians;
+  const me = view.players.find((p) => p.id === view.me);
+  const danger = b.defence < b.cities;
+  const track = h('div', { class: 'barb', id: 'barbarians', title: `The barbarians sail closer each time the event die shows a ship. At ${b.steps} they attack with strength ${b.cities} (one per city). Active knights defend: ${b.defence} now.` },
+    h('div', { class: 'barb-track' }, Array.from({ length: b.steps }, (_, i) => h('span', { class: `step${i < b.pos ? ' on' : ''}${i === b.pos - 1 ? ' now' : ''}` }, i === b.pos - 1 ? '⛵' : String(i + 1)))),
+    h('div', { class: `barb-line${danger ? ' danger' : ''}` }, `Barbarians ${b.pos}/${b.steps} · attack ${b.cities} vs. knights ${b.defence}`, b.attacks === 0 && ' · robber asleep'));
+  const improve = TRACKS.map((t) => {
+    const info = TRACK_INFO[t];
+    const level = me?.improvements[t] ?? 0;
+    const cmd = legal.commands.find((c) => c.type === 'Improve' && c.track === t);
+    const holder = view.metropolis[t];
+    return h('div', { class: 'imp', 'data-track': t, title: `${info.name}: ${info.perk}. Level 4 earns a metropolis worth 2 points.` },
+      h('span', { class: 'imp-name', style: { color: info.color } }, `${info.icon} ${info.name}`),
+      h('span', { class: 'pips' }, Array.from({ length: 5 }, (_, i) => h('i', { class: i < level ? 'on' : '', style: i < level ? { background: info.color } : undefined }))),
+      holder && h('span', { class: 'metro', title: `${view.players.find((p) => p.id === holder.player)?.name} holds the ${info.name} metropolis` }, holder.player === view.me ? '🏙 you' : '🏙'),
+      h('button', { class: 'small', 'data-improve': t, disabled: !cmd, title: level >= 5 ? 'Complete' : `Improve to level ${level + 1}: costs ${level + 1} ${RES_ICON[info.card]}${cmd ? '' : '\n(not available right now)'}`, onClick: () => cmd && a.command(stripPlayerCmd(cmd)) }, level >= 5 ? 'max' : `+ ${level + 1}${RES_ICON[info.card]}`));
+  });
+  const owned = new Map<string, number>();
+  for (const c of view.myProgress) owned.set(c.card, (owned.get(c.card) ?? 0) + 1);
+  // cards that point at something on the board: clicking the card lights up the spots
+  const onBoard: Partial<Record<string, string>> = { engineer: '.wall-target', intrigue: '.knight-dest', merchant: '.robber-target', diplomat: '.ship-target.push', inventor: '.select-target' };
+  const cards = [...owned.entries()].map(([card, n]) => {
+    const info = PROGRESS_INFO[card as keyof typeof PROGRESS_INFO];
+    const plays = legal.commands.filter((c) => c.type === 'PlayProgress' && c.card === card);
+    const inventor = card === 'inventor' && legal.parameterized.some((x) => x.type === 'Inventor');
+    const playable = plays.length > 0 || inventor;
+    const click = () => {
+      const sel = onBoard[card];
+      if (sel) {
+        document.querySelectorAll(sel).forEach((el) => {
+          el.classList.add('hint');
+          setTimeout(() => el.classList.remove('hint'), 2500);
+        });
+        if (plays.length === 1) a.command(stripPlayerCmd(plays[0]));
+        return;
+      }
+      if (card === 'alchemist') return a.setModal({ kind: 'alchemist', d1: 1, d2: 1 });
+      const needsChoice = plays.length > 1 || plays.some((c) => c.type === 'PlayProgress' && (c.resource || c.victim));
+      return needsChoice ? a.setModal({ kind: 'progress', card: card as never }) : a.command(stripPlayerCmd(plays[0]));
+    };
+    return h('button', { class: 'progress-card icon', 'data-progress': card, disabled: !playable, title: `${info.name}${n > 1 ? ` ×${n}` : ''}\n${info.help}${playable ? `\nClick to play${onBoard[card] ? ' (then click the spot on the board)' : ''}` : '\nNot playable right now'}`,
+      style: { borderColor: TRACK_INFO[info.track].color }, onClick: click }, info.icon, n > 1 && h('sup', {}, String(n)));
+  });
+  return h('div', { class: 'panel', id: 'ck-panel' },
+    track,
+    h('div', { class: 'imps' }, improve),
+    h('div', { class: 'progress-row' }, cards.length ? cards : h('span', { class: 'muted', style: { fontSize: '12px' } }, 'No progress cards. Improve a track, then watch for its gate on the event die.')),
   );
 }
 
@@ -423,12 +596,19 @@ function devCards(view: PlayerView, legal: LegalActions, a: Actions) {
 }
 
 /** Build buttons: always listed (greyed out when impossible). One legal spot builds right away, several highlight the spots on the board. */
-function buildButtons(legal: LegalActions, a: Actions): HTMLElement[] {
+function buildButtons(view: PlayerView, legal: LegalActions, a: Actions): HTMLElement[] {
   const kinds = [
     { type: 'BuildRoad', label: '🛣', name: 'Build a road', cost: '🌲 🧱', cls: 'road-target' },
     { type: 'BuildSettlement', label: '🏠', name: 'Build a settlement', cost: '🌲 🧱 🐑 🌾', cls: 'settle-target' },
     { type: 'BuildCity', label: '🏰', name: 'Upgrade a settlement to a city', cost: '🌾🌾 ⛰️⛰️⛰️', cls: 'city-target' },
-  ] as const;
+    ...(withExp(view, 'seafarers') ? [{ type: 'BuildShip', label: '⛵', name: 'Build a ship', cost: '🌲 🐑', cls: 'ship-target' }] : []),
+    ...(withExp(view, 'citiesKnights')
+      ? [
+          { type: 'HireKnight', label: '🛡️', name: 'Hire a knight (starts inactive)', cost: '🐑 ⛰️', cls: 'knight-target' },
+          { type: 'BuildWall', label: '🧱', name: 'Build a city wall (+2 cards before a 7 bites)', cost: '🧱🧱', cls: 'wall-target' },
+        ]
+      : []),
+  ] as { type: Command['type']; label: string; name: string; cost: string; cls: string }[];
   return kinds.map((k) => {
     const cmds = legal.commands.filter((c) => c.type === k.type);
     return h('button', {
@@ -451,17 +631,17 @@ function stripPlayerCmd(c: Command): Command {
 
 function actionButtons(view: PlayerView, legal: LegalActions, a: Actions): HTMLElement {
   const canPropose = legal.parameterized.some((p) => p.type === 'ProposeTrade');
-  const left: HTMLElement[] = [
+  const left = [
     h('button', { id: 'bank', class: 'icon', 'aria-label': 'Bank trade', disabled: !has(legal, 'BankTrade'), title: `Bank trade\nSwap resources with the bank or a port (4:1, 3:1 or 2:1)${has(legal, 'BankTrade') ? '' : '\n(not available right now)'}`, onClick: () => a.setModal({ kind: 'bank' }) }, '🏦'),
     h('button', { id: 'propose', class: 'icon', 'aria-label': 'Trade with players', disabled: !canPropose, title: `Trade with players\nPropose a swap to the other players${canPropose ? '' : '\n(not available right now)'}`, onClick: () => a.setModal({ kind: 'propose', give: zeroBundle(), get: zeroBundle(), to: [] }) }, '🤝'),
-    ...buildButtons(legal, a),
-    h('button', { id: 'buy-dev', class: 'icon', 'aria-label': 'Buy a development card', disabled: !has(legal, 'BuyDevCard'), title: `Buy a development card\nCost: 🐑 🌾 ⛰️${has(legal, 'BuyDevCard') ? '' : '\n(not available right now)'}`, onClick: () => a.command({ type: 'BuyDevCard' }) }, '🃏'),
+    ...buildButtons(view, legal, a),
+    !withExp(view, 'citiesKnights') && h('button', { id: 'buy-dev', class: 'icon', 'aria-label': 'Buy a development card', disabled: !has(legal, 'BuyDevCard'), title: `Buy a development card\nCost: 🐑 🌾 ⛰️${has(legal, 'BuyDevCard') ? '' : '\n(not available right now)'}`, onClick: () => a.command({ type: 'BuyDevCard' }) }, '🃏'),
   ];
   // Rolling is done by clicking the dice on the board; End is the far-right button.
   const right = [
     h('button', { class: 'primary wide', id: 'end-turn', disabled: !has(legal, 'EndTurn'), title: 'End your turn', onClick: () => a.command({ type: 'EndTurn' }) }, 'End'),
   ];
-  return h('div', { class: 'actions' }, left, h('span', { class: 'grow' }), right);
+  return h('div', { class: 'actions' }, left.filter(Boolean) as HTMLElement[], h('span', { class: 'grow' }), right);
 }
 
 function tradePanel(view: PlayerView, legal: LegalActions, a: Actions, t: Trade, first: boolean): HTMLElement {
@@ -512,8 +692,8 @@ export function renderModal(s: AppState, a: Actions): HTMLElement | null {
   switch (m.kind) {
     case 'bank': {
       const trades = cmdsOf(legal, 'BankTrade');
-      const gives = RESOURCE_ORDER.filter((r) => trades.some((t) => t.give === r));
-      const gets = m.give ? RESOURCE_ORDER.filter((r) => trades.some((t) => t.give === m.give && t.get === r)) : [];
+      const gives = cardOrder(true).filter((r) => trades.some((t) => t.give === r));
+      const gets = m.give ? cardOrder(true).filter((r) => trades.some((t) => t.give === m.give && t.get === r)) : [];
       if (gives.length === 0) return wrap('Bank trade', h('div', { class: 'muted' }, 'You do not have enough of any resource to trade with the bank.'));
       return wrap('Trade with the bank',
         h('div', { class: 'muted' }, 'Give:'),
@@ -523,25 +703,26 @@ export function renderModal(s: AppState, a: Actions): HTMLElement | null {
       );
     }
     case 'propose': {
-      const stepper = (side: 'give' | 'get', r: Resource) => {
+      const order = cardOrder(withExp(view, 'citiesKnights'));
+      const stepper = (side: 'give' | 'get', r: Card) => {
         const max = side === 'give' ? view.myHand[r] : 9;
         const set = (d: number) => a.setModal({ ...m, [side]: { ...m[side], [r]: Math.max(0, Math.min(max, m[side][r] + d)) } } as Modal);
         return h('div', { class: 'stepper' }, h('span', {}, RES_ICON[r]), h('button', { class: 'small', onClick: () => set(-1) }, '−'), h('b', { 'data-side': side, 'data-r': r }, String(m[side][r])), h('button', { class: 'small', onClick: () => set(1) }, '+'));
       };
-      const sum = (b: Record<Resource, number>) => RESOURCE_ORDER.reduce((x, r) => x + b[r], 0);
-      const overlap = RESOURCE_ORDER.some((r) => m.give[r] > 0 && m.get[r] > 0);
+      const sum = (b: Record<Card, number>) => order.reduce((x, r) => x + b[r], 0);
+      const overlap = order.some((r) => m.give[r] > 0 && m.get[r] > 0);
       const others = view.players.filter((p) => p.id !== view.me);
       const toggle = (id: string) => a.setModal({ ...m, to: m.to.includes(id) ? m.to.filter((x) => x !== id) : [...m.to, id] });
       const ok = sum(m.give) > 0 && sum(m.get) > 0 && !overlap;
       const send = () => {
-        const bundle = (b: Record<Resource, number>) => Object.fromEntries(RESOURCE_ORDER.filter((r) => b[r] > 0).map((r) => [r, b[r]]));
+        const bundle = (b: Record<Card, number>) => Object.fromEntries(order.filter((r) => b[r] > 0).map((r) => [r, b[r]]));
         a.command({ type: 'ProposeTrade', give: bundle(m.give), get: bundle(m.get), ...(m.to.length ? { to: m.to } : {}) });
         close();
       };
       return wrap('Offer a trade',
         h('div', { class: 'cols' },
-          h('div', {}, h('div', { class: 'muted' }, 'You give'), RESOURCE_ORDER.map((r) => stepper('give', r))),
-          h('div', {}, h('div', { class: 'muted' }, 'You want'), RESOURCE_ORDER.map((r) => stepper('get', r))),
+          h('div', {}, h('div', { class: 'muted' }, 'You give'), order.map((r) => stepper('give', r))),
+          h('div', {}, h('div', { class: 'muted' }, 'You want'), order.map((r) => stepper('get', r))),
         ),
         h('div', { class: 'muted', style: { marginTop: '10px' } }, 'Offer to (nobody selected = everyone):'),
         h('div', { class: 'actions' }, others.map((p) => h('button', { class: m.to.includes(p.id) ? 'primary' : '', onClick: () => toggle(p.id) }, p.name))),
@@ -552,13 +733,68 @@ export function renderModal(s: AppState, a: Actions): HTMLElement | null {
     case 'discard': {
       const spec = legal.parameterized.find((p) => p.type === 'Discard');
       if (!spec || spec.type !== 'Discard') return null;
-      const picked = RESOURCE_ORDER.reduce((x, r) => x + m.counts[r], 0);
-      const set = (r: Resource, d: number) => a.setModal({ kind: 'discard', counts: { ...m.counts, [r]: Math.max(0, Math.min(view.myHand[r], m.counts[r] + d)) } });
+      const order = cardOrder(withExp(view, 'citiesKnights'));
+      const picked = order.reduce((x, r) => x + m.counts[r], 0);
+      const set = (r: Card, d: number) => a.setModal({ kind: 'discard', counts: { ...m.counts, [r]: Math.max(0, Math.min(view.myHand[r], m.counts[r] + d)) } });
       return h('div', { class: 'modal-bg' }, h('div', { class: 'modal' },
         h('h2', {}, `Discard ${spec.count} cards`),
         h('div', { class: 'muted' }, `Selected ${picked} of ${spec.count}`),
-        RESOURCE_ORDER.map((r) => h('div', { class: 'stepper', style: { margin: '6px 0' } }, h('span', {}, `${RES_ICON[r]} ${RES_NAME[r]} (have ${view.myHand[r]})`), h('span', { style: { flex: '1' } }), h('button', { class: 'small', onClick: () => set(r, -1) }, '−'), h('b', { 'data-r': r }, String(m.counts[r])), h('button', { class: 'small', onClick: () => set(r, 1) }, '+'))),
-        h('div', { class: 'row', style: { marginTop: '12px' } }, h('button', { class: 'primary', id: 'confirm-discard', disabled: picked !== spec.count, onClick: () => { a.command({ type: 'Discard', resources: Object.fromEntries(RESOURCE_ORDER.filter((r) => m.counts[r] > 0).map((r) => [r, m.counts[r]])) }); close(); } }, 'Discard')),
+        order.map((r) => h('div', { class: 'stepper', style: { margin: '6px 0' } }, h('span', {}, `${RES_ICON[r]} ${RES_NAME[r]} (have ${view.myHand[r]})`), h('span', { style: { flex: '1' } }), h('button', { class: 'small', onClick: () => set(r, -1) }, '−'), h('b', { 'data-r': r }, String(m.counts[r])), h('button', { class: 'small', onClick: () => set(r, 1) }, '+'))),
+        h('div', { class: 'row', style: { marginTop: '12px' } }, h('button', { class: 'primary', id: 'confirm-discard', disabled: picked !== spec.count, onClick: () => { a.command({ type: 'Discard', resources: Object.fromEntries(order.filter((r) => m.counts[r] > 0).map((r) => [r, m.counts[r]])) }); close(); } }, 'Discard')),
+      ));
+    }
+    case 'gold': {
+      const spec = legal.parameterized.find((p) => p.type === 'ChooseGold');
+      if (!spec || spec.type !== 'ChooseGold') return null;
+      const choices = spec.allowed ?? RESOURCE_ORDER;
+      const picked = RESOURCE_ORDER.reduce((x, r) => x + m.counts[r], 0);
+      const set = (r: Card, d: number) => a.setModal({ kind: 'gold', counts: { ...m.counts, [r]: Math.max(0, Math.min(view.bank[r], m.counts[r] + d)) } });
+      return h('div', { class: 'modal-bg' }, h('div', { class: 'modal', id: 'gold-modal' },
+        h('h2', {}, `${view.turn?.step === 'choice' ? '💎 Treasure' : '💰 Gold'}! Take ${spec.count} free resource${spec.count === 1 ? '' : 's'}`),
+        h('div', { class: 'muted' }, `Selected ${picked} of ${spec.count}`),
+        choices.map((r) => h('div', { class: 'stepper', style: { margin: '6px 0' } }, h('span', {}, `${RES_ICON[r]} ${RES_NAME[r]} (bank has ${view.bank[r]})`), h('span', { style: { flex: '1' } }), h('button', { class: 'small', onClick: () => set(r, -1) }, '−'), h('b', { 'data-r': r }, String(m.counts[r])), h('button', { class: 'small', onClick: () => set(r, 1) }, '+'))),
+        h('div', { class: 'row', style: { marginTop: '12px' } }, h('button', { class: 'primary', id: 'confirm-gold', disabled: picked !== spec.count, onClick: () => { a.command({ type: 'ChooseGold', resources: Object.fromEntries(RESOURCE_ORDER.filter((r) => m.counts[r] > 0).map((r) => [r, m.counts[r]])) }); close(); } }, 'Take')),
+      ));
+    }
+    case 'progress': {
+      const info = PROGRESS_INFO[m.card];
+      const plays = legal.commands.filter((c) => c.type === 'PlayProgress' && c.card === m.card);
+      if (plays.length === 0) return null;
+      return wrap(`${info.icon} ${info.name}`,
+        h('div', { class: 'muted' }, info.help),
+        h('div', { class: 'actions', style: { marginTop: '10px' } }, plays.map((c) => {
+          if (c.type !== 'PlayProgress') return null;
+          const who = c.victim ? (view.players.find((p) => p.id === c.victim)?.name ?? c.victim) : '';
+          const label = c.resource ? `${RES_ICON[c.resource]} ${RES_NAME[c.resource]}` : c.cards ? `${who}: take ${bundleText(c.cards)}` : who || 'Play';
+          return h('button', { class: 'primary', onClick: () => { a.command(stripPlayerCmd(c)); close(); } }, label);
+        })),
+      );
+    }
+    case 'alchemist': {
+      const play = legal.commands.find((c) => c.type === 'PlayProgress' && c.card === 'alchemist');
+      if (!play) return null;
+      const row = (label: string, key: 'd1' | 'd2') => h('div', { class: 'actions', style: { margin: '6px 0' } }, h('span', { class: 'muted', style: { width: '90px' } }, label), [1, 2, 3, 4, 5, 6].map((n) => h('button', { class: m[key] === n ? 'primary' : '', 'data-die': `${key}${n}`, onClick: () => a.setModal({ ...m, [key]: n }) }, String(n))));
+      return wrap('⚗️ Alchemist: choose the dice',
+        h('div', { class: 'muted' }, 'Both dice are yours to pick for this roll. The event die is still rolled.'),
+        row('White die', 'd1'), row('Red die', 'd2'),
+        h('div', { class: 'row', style: { marginTop: '10px' } }, h('button', { class: 'primary', id: 'confirm-alchemist', onClick: () => { a.command({ type: 'PlayProgress', card: 'alchemist', dice: [m.d1, m.d2] }); close(); } }, `Use ${m.d1} + ${m.d2} = ${m.d1 + m.d2}`)));
+    }
+    case 'decision': {
+      const opts = legal.commands.filter((c) => ['GiveCards', 'TakeProgress', 'PickProgressDeck', 'DiscardProgress'].includes(c.type));
+      if (opts.length === 0) return null;
+      const first = opts[0].type;
+      const title = ({ GiveCards: 'Choose the cards to give', TakeProgress: '🕵️ Spy: take a progress card', PickProgressDeck: 'Take a progress card: choose a deck', DiscardProgress: 'Discard a progress card' } as Record<string, string>)[first];
+      const label = (c: Command) => {
+        if (c.type === 'GiveCards') return `Give ${bundleText(c.cards)}`;
+        if (c.type === 'TakeProgress' || c.type === 'DiscardProgress') return `${PROGRESS_INFO[c.card].icon} ${PROGRESS_INFO[c.card].name}`;
+        if (c.type === 'PickProgressDeck') return `${TRACK_INFO[c.track].icon} ${TRACK_INFO[c.track].name} (${view.progressDecks[c.track]} left)`;
+        return 'Choose';
+      };
+      return h('div', { class: 'modal-bg' }, h('div', { class: 'modal', id: 'decision-modal' },
+        h('h2', {}, title),
+        first === 'TakeProgress' && h('div', { class: 'muted' }, 'You can see all of their progress cards.'),
+        h('div', { class: 'column', style: { display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '8px' } },
+          opts.map((c) => h('button', { class: 'primary decision-btn', title: c.type === 'TakeProgress' || c.type === 'DiscardProgress' ? PROGRESS_INFO[c.card].help : undefined, onClick: () => { a.command(stripPlayerCmd(c)); close(); } }, label(c)))),
       ));
     }
     case 'dice': {
@@ -607,7 +843,7 @@ export function renderModal(s: AppState, a: Actions): HTMLElement | null {
       const combos = cmdsOf(legal, 'PlayYearOfPlenty');
       const pick = (r: Resource) => {
         if (!m.first) return a.setModal({ kind: 'yop', first: r });
-        const [x, y] = [m.first, r].sort((p, q) => RESOURCE_ORDER.indexOf(p) - RESOURCE_ORDER.indexOf(q));
+        const [x, y] = ([m.first, r] as Resource[]).sort((p, q) => RESOURCE_ORDER.indexOf(p) - RESOURCE_ORDER.indexOf(q));
         a.command({ type: 'PlayYearOfPlenty', resources: [x, y] });
         close();
       };
@@ -622,6 +858,8 @@ export function renderModal(s: AppState, a: Actions): HTMLElement | null {
       return wrap('Costs & rules',
         h('div', {}, '🛣 Road: 🌲 🧱', h('br'), '🏠 Settlement: 🌲 🧱 🐑 🌾', h('br'), '🏰 City: 🌾🌾 ⛰️⛰️⛰️', h('br'), '🃏 Development card: 🐑 🌾 ⛰️'),
         h('p', { class: 'muted' }, 'Settlement 1 point, city 2, longest road (5+) 2, largest army (3+ knights) 2, victory point cards 1. First to ', String(view.settings.vpToWin), ' points on their own turn wins. Ports: 3:1 or 2:1 for one resource; otherwise the bank takes 4:1.'),
+        withExp(view, 'seafarers') && h('p', { class: 'muted' }, '⛵ Seafarers: a ship (🌲 🐑) goes on a water edge next to your settlement or ship; roads and ships join into one route only at your own settlement. A ship with an open end can sail once per turn (not the turn it was built). The first settlement on each new island is worth 1 point; gold fields pay any resource you choose; treasure chests go to whoever settles beside them first. A 7 or a knight moves the robber on land or the pirate at sea. On the Treasure Islands the islands are hidden in fog: a ship or road next to a fogged hex lifts it (a land hex pays one of its resource, a gold field any one, desert and sea give a treasure token), and one next to a treasure token claims it at once.'),
+        withExp(view, 'citiesKnights') && h('p', { class: 'muted' }, '🏰 Cities & Knights: cities on forest, pasture and mountains also give paper, cloth and coin. Spend commodities on improvements (level n costs n). Knights (🐑 ⛰️) are activated with 🌾 and defend against the barbarians, who attack when the event die has shown 7 ships: if the cities outnumber the active knights the weakest defenders lose a city. There are no development cards; progress cards come from the event die gates. Your second starting piece is a city.'),
         h('p', { class: 'muted' }, 'Full rules as implemented: RULES.md in the project folder.'),
       );
     case 'host':
