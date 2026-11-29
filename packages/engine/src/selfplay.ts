@@ -1,4 +1,5 @@
 import { chooseCommand, STRATEGIES } from './bots.ts';
+import { Ledger } from './ledger.ts';
 import { decide } from './decide.ts';
 import { stateHash } from './hash.ts';
 import { legalCommands, playersToAct } from './legal.ts';
@@ -73,6 +74,7 @@ export function runGame(opts: RunOptions): RunResult {
   mustOk({ type: 'StartGame', player: ids[0] });
 
   const maxSteps = opts.maxSteps ?? 20000;
+  const ledgers = new Map<PlayerId, Ledger>();
   let steps = 0;
   let stuck = false;
   while (state.phase !== 'finished' && steps < maxSteps) {
@@ -85,7 +87,9 @@ export function runGame(opts: RunOptions): RunResult {
       if (legal.commands.length === 0 && legal.parameterized.length === 0) continue;
       const seatStrategy = STRATEGIES[player(state, id)!.strategy ?? 'random'] ?? STRATEGIES.random;
       const view = viewFor(state, id);
-      const cmd = chooseCommand(seatStrategy, view, legal, botRng);
+      const ledger = ledgers.get(id) ?? ledgers.set(id, new Ledger(id)).get(id)!;
+      ledger.sync(events);
+      const cmd = chooseCommand(seatStrategy, view, legal, botRng, ledger);
       if (!cmd) continue;
       const d = decide(state, cmd, { rng });
       if (!d.ok) throw new Error(`bot command rejected: ${d.error} ${JSON.stringify(cmd)}`);

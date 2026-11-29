@@ -1,6 +1,7 @@
 import { topologyFor } from './geometry.ts';
 import { CARDS, RESOURCES, type Command, type LegalActions, type PlayerId, type Res, type Resource } from './types.ts';
 import { pick, type Rng } from './rng.ts';
+import type { Ledger } from './ledger.ts';
 import { makePlanner } from './planner.ts';
 import type { PlayerView } from './views.ts';
 
@@ -10,7 +11,8 @@ import type { PlayerView } from './views.ts';
  */
 export interface Strategy {
   id: string;
-  decide(view: PlayerView, legal: LegalActions, rng: Rng): Command | null;
+  /** `ledger` is the bot's record of the cards the others received and spent; strategies that don't use it ignore it. */
+  decide(view: PlayerView, legal: LegalActions, rng: Rng, ledger?: Ledger): Command | null;
 }
 
 const pips = (n: number | null) => (n === null ? 0 : 6 - Math.abs(7 - n));
@@ -243,8 +245,8 @@ export const STRATEGIES: Record<string, Strategy> = {
 };
 
 /** Choose a command for a seat; falls back to a random legal command if the strategy has no idea. */
-export function chooseCommand(strategy: Strategy, view: PlayerView, legal: LegalActions, rng: Rng): Command | null {
-  const cmd = strategy.decide(view, legal, rng);
+export function chooseCommand(strategy: Strategy, view: PlayerView, legal: LegalActions, rng: Rng, ledger?: Ledger): Command | null {
+  const cmd = strategy.decide(view, legal, rng, ledger);
   if (cmd) return cmd;
   if (legal.commands.length === 0) return null;
   return pick(legal.commands, rng);

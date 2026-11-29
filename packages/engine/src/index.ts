@@ -10,6 +10,7 @@ export * from './legal.ts';
 export * from './views.ts';
 export * from './hash.ts';
 export * from './bots.ts';
+export * from './ledger.ts';
 export * from './selfplay.ts';
 export * from './protocol.ts';
 export * from './api.ts';

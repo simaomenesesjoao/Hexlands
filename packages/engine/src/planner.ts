@@ -3,6 +3,7 @@ import { CARDS, RESOURCES, type Card, type Command, type EdgeId, type LegalActio
 import { pick, type Rng } from './rng.ts';
 import type { PlayerView } from './views.ts';
 import type { Strategy } from './bots.ts';
+import type { Ledger } from './ledger.ts';
 
 /**
  * The planning bot. It works out where it wants to be a few turns from now (the best reachable
@@ -167,14 +168,14 @@ const of = <T extends Command['type']>(legal: LegalActions, type: T) => legal.co
 export function makePlanner(fallback: Strategy): Strategy {
   return {
     id: 'planner',
-    decide(view, legal, rng) {
-      const cmd = plan(view, legal, rng);
-      return cmd ?? fallback.decide(view, legal, rng);
+    decide(view, legal, rng, ledger) {
+      const cmd = plan(view, legal, rng, ledger);
+      return cmd ?? fallback.decide(view, legal, rng, ledger);
     },
   };
 }
 
-function plan(view: PlayerView, legal: LegalActions, rng: Rng): Command | null {
+function plan(view: PlayerView, legal: LegalActions, rng: Rng, ledger?: Ledger): Command | null {
   const me = view.me;
   const cmds = legal.commands;
   const has = (t: Command['type']) => cmds.some((c) => c.type === t);
@@ -267,7 +268,13 @@ function plan(view: PlayerView, legal: LegalActions, rng: Rng): Command | null {
     let bestV = -Infinity;
     for (const c of victims) {
       const p = view.players.find((x) => x.id === c.victim)!;
-      const v = p.points * 2 + p.handCount;
+      let v = p.points * 2 + p.handCount;
+      // rob the hand most likely to hold what my plan lacks
+      if (ledger) {
+        const goal = goalCost(view, b);
+        for (const r of RESOURCES) if ((goal[r] ?? 0) > ((view.myHand as Res)[r] ?? 0)) v += 4 * ledger.share(c.victim, r, p.handCount);
+        if (!ledger.mightAfford(c.victim, COSTS.city, p.handCount) && !ledger.mightAfford(c.victim, COSTS.settlement, p.handCount)) v -= 0.5;
+      }
       if (v > bestV) { bestV = v; best = c; }
     }
     return best;
@@ -294,7 +301,7 @@ function plan(view: PlayerView, legal: LegalActions, rng: Rng): Command | null {
     proposals.set(me, 0);
     // a knight first when the robber is sitting on my best hex
     const knight = of(legal, 'PlayKnight')[0];
-    if (knight && robberOnMe(view, b)) return knight;
+    if (knight && (robberOnMe(view, b) || armyCounts(view))) return knight;
     return of(legal, 'RollDice')[0];
   }
 
@@ -319,6 +326,15 @@ function plan(view: PlayerView, legal: LegalActions, rng: Rng): Command | null {
       if (c) return c;
     }
     if (earlySpread) return bestSettlement(b, settles);
+    // the army race: a development card now beats a city that can wait
+    const armyBuy = armyRace(view) ? of(legal, 'BuyDevCard')[0] : null;
+    if (armyBuy) return armyBuy;
+    // the road race: lengthen mine, or stretch it out of reach of whoever is closing in
+    const raceRoads = of(legal, 'BuildRoad');
+    if (raceRoads.length && roadRace(view) && have(hand, COSTS.road)) {
+      const r = longRoad(b, raceRoads);
+      if (r) return r;
+    }
     if (cities.length) return bestCity(b, cities);
     if (settles.length) return bestSettlement(b, settles);
 
@@ -332,7 +348,7 @@ function plan(view: PlayerView, legal: LegalActions, rng: Rng): Command | null {
     if (buy) return buy; // development cards are where the big swings are: knights for the army, hidden points
 
     // development cards in hand
-    const dev = devPlay(view, legal, b, goal, rng);
+    const dev = devPlay(view, legal, b, goal, rng, ledger);
     if (dev) return dev;
 
     // a road toward the target spot (it needs a road or two before it can be built on)
@@ -353,7 +369,7 @@ function plan(view: PlayerView, legal: LegalActions, rng: Rng): Command | null {
     if (mine.length) {
       return of(legal, 'ConfirmTrade')[0] ?? of(legal, 'CancelTrade')[0] ?? null;
     }
-    const offer = proposeTrade(view, legal, goal);
+    const offer = proposeTrade(view, legal, goal, ledger);
     if (offer) return offer;
 
     // one bank trade at a time, only when it gets a plan finished
@@ -376,8 +392,78 @@ function plan(view: PlayerView, legal: LegalActions, rng: Rng): Command | null {
 
 const proposals = new Map<string, number>();
 
+/** Length of an owner's longest road if `extra` were added (roads only; others' buildings cut a road). */
+function roadLen(b: Board, owner: string, extra?: EdgeId): number {
+  const t = b.t;
+  const edges = new Set(Object.keys(b.v.roads).filter((e) => b.v.roads[e] === owner));
+  if (extra) edges.add(extra);
+  if (edges.size === 0) return 0;
+  const blocked = (v: VertexId) => { const x = b.v.buildings[v]; return !!x && x.owner !== owner; };
+  const used = new Set<EdgeId>();
+  const dfs = (v: VertexId): number => {
+    let best = 0;
+    for (const e of t.vertexEdges[v]) {
+      if (!edges.has(e) || used.has(e)) continue;
+      const [a, c] = t.edgeVertices[e];
+      const next = a === v ? c : a;
+      used.add(e);
+      const len = 1 + (blocked(next) ? 0 : dfs(next));
+      used.delete(e);
+      if (len > best) best = len;
+    }
+    return best;
+  };
+  let best = 0;
+  const starts = new Set<VertexId>();
+  for (const e of edges) for (const v of t.edgeVertices[e]) starts.add(v);
+  for (const v of starts) best = Math.max(best, dfs(v));
+  return best;
+}
+
+/** Is the Longest Road race one I can win or must defend? */
+function roadRace(view: PlayerView): boolean {
+  const mine = view.players.find((p) => p.id === view.me)!;
+  const lr = view.longestRoad;
+  if (mine.pieces.road < 2) return false;
+  if (lr.player === view.me) return view.players.some((p) => p.id !== view.me && p.roadLength >= lr.length - 1 && p.roadLength >= 4);
+  const bar = lr.player ? lr.length : 4;
+  return mine.roadLength >= 2 && bar - mine.roadLength <= 3;
+}
+
+/** The road that lengthens my longest road the most (or null when none does). */
+function longRoad(b: Board, roads: Extract<Command, { type: 'BuildRoad' }>[]): Command | null {
+  const now = roadLen(b, b.v.me);
+  let best: Command | null = null;
+  let bestV = 0;
+  for (const c of roads) {
+    const gain = roadLen(b, b.v.me, c.edge) - now;
+    if (gain > bestV) { bestV = gain; best = c; }
+  }
+  return best;
+}
+
+/** Is the Largest Army race one I can win? Cards in hand count; the bank's deck must have some left. */
+/** Would one more knight played now take or hold Largest Army? */
+function armyCounts(view: PlayerView): boolean {
+  const mine = view.players.find((p) => p.id === view.me)!;
+  const la = view.largestArmy;
+  if (la.player === view.me) return false;
+  return mine.knightsPlayed + 1 >= Math.max(3, la.size + 1);
+}
+
+function armyRace(view: PlayerView): boolean {
+  if (view.devDeckCount === 0) return false;
+  const mine = view.players.find((p) => p.id === view.me)!;
+  const la = view.largestArmy;
+  if (la.player === view.me) return false;
+  const knights = view.myDev.filter((d) => d.card === 'knight').length;
+  const reach = mine.knightsPlayed + knights;
+  const bar = la.player ? la.size : 2;
+  return reach >= 1 && bar + 1 - reach <= 2;
+}
+
 /** Offer one spare card for one the plan lacks, at most twice a turn (the bank costs more than another player does). */
-function proposeTrade(view: PlayerView, legal: LegalActions, goal: Res): Command | null {
+function proposeTrade(view: PlayerView, legal: LegalActions, goal: Res, ledger?: Ledger): Command | null {
   if (!legal.parameterized.some((p) => p.type === 'ProposeTrade')) return null;
   const n = proposals.get(view.me) ?? 0;
   if (n >= 2) return null;
@@ -391,9 +477,21 @@ function proposeTrade(view: PlayerView, legal: LegalActions, goal: Res): Command
     if (spare > most) { most = spare; give = r; }
   }
   if (!give || most < 1) return null;
-  const get = lacking[0];
+  let get = lacking[0];
+  let to: string[] | undefined;
+  if (ledger) {
+    // ask for the card someone is likeliest to hold, and ask only those who hold it (and could use what I give)
+    let bestS = 0;
+    for (const r of lacking) {
+      const s = view.players.reduce((a, o) => a + (o.id === view.me ? 0 : ledger.expect(o.id, r, o.handCount)), 0);
+      if (s > bestS) { bestS = s; get = r; }
+    }
+    if (bestS < 0.8) return null;
+    to = view.players.filter((o) => o.id !== view.me && ledger.expect(o.id, get, o.handCount) >= 0.6).map((o) => o.id);
+    if (to.length === 0) return null;
+  }
   proposals.set(view.me, n + 1);
-  return { type: 'ProposeTrade', player: view.me, give: { [give]: 1 }, get: { [get]: 1 } };
+  return { type: 'ProposeTrade', player: view.me, give: { [give]: 1 }, get: { [get]: 1 }, ...(to ? { to } : {}) };
 }
 
 const total = (h: Res) => Object.values(h).reduce((a, n) => a + (n ?? 0), 0);
@@ -429,11 +527,33 @@ function bestCity(b: Board, cities: Extract<Command, { type: 'BuildCity' }>[]): 
   return best;
 }
 
+/** A settlement in the middle of someone's long road cuts it in two. */
+function cutValue(b: Board, vertex: VertexId): number {
+  const touching: Record<string, number> = {};
+  for (const e of b.t.vertexEdges[vertex]) { const o = b.v.roads[e]; if (o && o !== b.v.me) touching[o] = (touching[o] ?? 0) + 1; }
+  let v = 0;
+  for (const [o, n] of Object.entries(touching)) {
+    if (n < 2) continue;
+    const p = b.v.players.find((x) => x.id === o)!;
+    const before = p.roadLength;
+    if (before < 4) continue;
+    const held = b.v.longestRoad.player === o;
+    // measure the damage: their road with this vertex blocked
+    const saved = b.v.buildings[vertex];
+    (b.v.buildings as Record<string, unknown>)[vertex] = { owner: b.v.me, kind: 'settlement' };
+    const after = roadLen(b, o);
+    if (saved) (b.v.buildings as Record<string, unknown>)[vertex] = saved; else delete b.v.buildings[vertex];
+    if (before - after >= 2) v += held ? 5 : 3;
+    else if (before - after === 1 && held) v += 2;
+  }
+  return v;
+}
+
 function bestSettlement(b: Board, s: Extract<Command, { type: 'BuildSettlement' }>[]): Command {
   let best = s[0];
   let bestV = -Infinity;
   for (const c of s) {
-    const v = b.value(c.vertex) + 0.25 * b.outlook(c.vertex);
+    const v = b.value(c.vertex) + 0.25 * b.outlook(c.vertex) + cutValue(b, c.vertex);
     if (v > bestV) { bestV = v; best = c; }
   }
   return best;
@@ -500,7 +620,7 @@ function bankTrade(view: PlayerView, legal: LegalActions, goal: Res, b: Board): 
 }
 
 /** Development cards: a knight against the robber or for the army, plenty and monopoly for the plan, road building toward the target. */
-function devPlay(view: PlayerView, legal: LegalActions, b: Board, goal: Res, rng: Rng): Command | null {
+function devPlay(view: PlayerView, legal: LegalActions, b: Board, goal: Res, rng: Rng, ledger?: Ledger): Command | null {
   const hand = view.myHand as Res;
   const knight = of(legal, 'PlayKnight')[0];
   const me = view.players.find((p) => p.id === view.me)!;
@@ -523,6 +643,17 @@ function devPlay(view: PlayerView, legal: LegalActions, b: Board, goal: Res, rng
   const mono = of(legal, 'PlayMonopoly');
   if (mono.length) {
     // the resource the others are likeliest to hold a lot of: the one that is plentiful on the board and I lack
+    if (ledger) {
+      // take the kind the others are holding the most of (they must hold at least three for it to be worth a card)
+      let best: (typeof mono)[number] | null = null;
+      let bestN = 2.5;
+      for (const c of mono) {
+        let n = 0;
+        for (const o of view.players) if (o.id !== view.me) n += ledger.expect(o.id, c.resource, o.handCount);
+        if (n > bestN) { bestN = n; best = c; }
+      }
+      return best;
+    }
     const want = mono.filter((c) => (hand[c.resource] ?? 0) === 0);
     if (want.length) return pick(want, rng);
   }

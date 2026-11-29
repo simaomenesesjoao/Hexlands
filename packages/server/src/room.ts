@@ -6,6 +6,7 @@ import {
   STRATEGIES,
   applyEvent,
   chooseCommand,
+  Ledger,
   decide,
   initialState,
   legalCommands,
@@ -61,6 +62,8 @@ export type Result<T = object> = ({ ok: true } & T) | { ok: false; error: string
 export class Room {
   state: GameState = initialState();
   events: LoggedEvent[] = [];
+  /** What each bot has worked out about the others' hands (rebuilt from the log after a restart). */
+  private ledgers = new Map<PlayerId, Ledger>();
   seats = new Map<PlayerId, Seat>();
   status: 'ok' | 'diverged' = 'ok';
   divergence: { seq: number; diff: string[] } | null = null;
@@ -385,7 +388,9 @@ export class Room {
     const strategy = STRATEGIES[p.strategy ?? ''] ?? STRATEGIES.greedy;
     const view = viewFor(this.state, id);
     const legal = legalCommands(this.state, id);
-    let cmd = chooseCommand(strategy, view, legal, this.opts.rng);
+    const ledger = this.ledgers.get(id) ?? this.ledgers.set(id, new Ledger(id)).get(id)!;
+    ledger.sync(this.events);
+    let cmd = chooseCommand(strategy, view, legal, this.opts.rng, ledger);
     let res = cmd ? this.submit(id, cmd) : null;
     if (!res || !res.ok) {
       // Strategy produced something unusable: fall back to any legal command so the game cannot wedge.
