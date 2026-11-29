@@ -291,6 +291,7 @@ function plan(view: PlayerView, legal: LegalActions, rng: Rng): Command | null {
   }
 
   if (has('RollDice')) {
+    proposals.set(me, 0);
     // a knight first when the robber is sitting on my best hex
     const knight = of(legal, 'PlayKnight')[0];
     if (knight && robberOnMe(view, b)) return knight;
@@ -347,6 +348,14 @@ function plan(view: PlayerView, legal: LegalActions, rng: Rng): Command | null {
       if (s) return s;
     }
 
+    // players: settle my own open offer, else offer a card I can spare for one the plan lacks
+    const mine = view.trades.filter((x) => x.from === me);
+    if (mine.length) {
+      return of(legal, 'ConfirmTrade')[0] ?? of(legal, 'CancelTrade')[0] ?? null;
+    }
+    const offer = proposeTrade(view, legal, goal);
+    if (offer) return offer;
+
     // one bank trade at a time, only when it gets a plan finished
     const trade = bankTrade(view, legal, goal, b);
     if (trade) return trade;
@@ -363,6 +372,28 @@ function plan(view: PlayerView, legal: LegalActions, rng: Rng): Command | null {
     if (end) return end;
   }
   return null;
+}
+
+const proposals = new Map<string, number>();
+
+/** Offer one spare card for one the plan lacks, at most twice a turn (the bank costs more than another player does). */
+function proposeTrade(view: PlayerView, legal: LegalActions, goal: Res): Command | null {
+  if (!legal.parameterized.some((p) => p.type === 'ProposeTrade')) return null;
+  const n = proposals.get(view.me) ?? 0;
+  if (n >= 2) return null;
+  const hand = view.myHand as Res;
+  const lacking = RESOURCES.filter((r) => (goal[r] ?? 0) > (hand[r] ?? 0));
+  if (lacking.length === 0) return null;
+  let give: Resource | null = null;
+  let most = 0;
+  for (const r of RESOURCES) {
+    const spare = (hand[r] ?? 0) - (goal[r] ?? 0);
+    if (spare > most) { most = spare; give = r; }
+  }
+  if (!give || most < 1) return null;
+  const get = lacking[0];
+  proposals.set(view.me, n + 1);
+  return { type: 'ProposeTrade', player: view.me, give: { [give]: 1 }, get: { [get]: 1 } };
 }
 
 const total = (h: Res) => Object.values(h).reduce((a, n) => a + (n ?? 0), 0);
