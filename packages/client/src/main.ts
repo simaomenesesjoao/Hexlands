@@ -5,6 +5,7 @@ import { describeEvent, fmtLeft } from './format.ts';
 import { Net, type Notice, type Update } from './net.ts';
 import { playBell, playDice, playFanfare, playTrade } from './sound.ts';
 import { newState, zeroBundle, type LogLine, type Modal } from './state.ts';
+import { flightsFor, playFlights } from './fly.ts';
 import { installTips } from './tip.ts';
 import { needsConfirm, renderConnect, renderGame, renderLobby, renderModal, renderOverlay, type Actions } from './ui.ts';
 
@@ -173,6 +174,8 @@ function recordFx(events: GameEvent[], view: Update['view'], prev: Update['view'
         fx.built[`h:${e.hex}`] = now;
         break;
       case 'ResourcesProduced':
+        // cards fly from their tiles to the players once the dice have settled and the screen is drawn
+        window.setTimeout(() => playFlights(flightsFor(view, e), me), e.reason === 'roll' ? 1100 : 0);
         for (const [player, gain] of Object.entries(e.gains)) for (const [res, n] of Object.entries(gain)) if (n) fx.gains.push({ player, res, n, at: now });
         break;
       case 'TurnStarted':
