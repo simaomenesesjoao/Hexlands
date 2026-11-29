@@ -83,6 +83,10 @@ export async function actOnce(page: Page): Promise<boolean> {
       await page.click('#confirm-discard', { timeout: 3000 });
       return true;
     }
+    if (await page.locator('#confirm-yes').count()) {
+      await page.click('#confirm-yes', { timeout: 1500 }).catch(() => undefined);
+      return true;
+    }
     await page.locator('.modal button:has-text("Close")').first().click({ timeout: 1500 }).catch(() => undefined);
     return true;
   }

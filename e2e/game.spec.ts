@@ -519,6 +519,7 @@ test('The Treasure Islands: fogged islands, treasure tokens, harbours; ships to 
   const ships = await page.locator('.ship').count();
   await expect(page.locator('button[data-build="BuildShip"]')).toBeEnabled();
   await page.locator('.ship-target').first().click({ force: true });
+  await page.click('#confirm-yes');
   await expect(page.locator('.ship')).toHaveCount(ships + 1);
   await expect(page.locator('#log')).toContainText('built a ship');
   await page.screenshot({ path: 'e2e/results/treasure-ship.png' });

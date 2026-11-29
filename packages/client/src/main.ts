@@ -6,6 +6,7 @@ import { Net, type Notice, type Update } from './net.ts';
 import { playBell, playDice, playFanfare, playTrade } from './sound.ts';
 import { newState, zeroBundle, type LogLine, type Modal } from './state.ts';
 import { flightsFor, playFlights } from './fly.ts';
+import { newStats, recordStats } from './stats.ts';
 import { installTips } from './tip.ts';
 import { needsConfirm, renderConnect, renderGame, renderLobby, renderModal, renderOverlay, type Actions } from './ui.ts';
 
@@ -115,6 +116,10 @@ const net = new Net({
     state.update = null;
     state.log = [];
     state.lastLogSeq = 0;
+  state.defenders = {};
+  state.stats = newStats();
+    state.defenders = {};
+    state.stats = newStats();
     state.dice = null;
     state.rolls = [];
     state.modal = null;
@@ -256,6 +261,8 @@ function ingest(u: Update): void {
       const kind: LogLine['kind'] = e.type === 'Chat' ? 'chat' : e.type === 'TurnStarted' ? 'turn' : 'event';
       state.log.push({ seq: e.seq, text, kind });
     }
+    recordStats(state.stats, e as GameEvent);
+    if (e.type === 'BarbarianAttack' && e.won) for (const id of e.defenders) state.defenders[id] = (state.defenders[id] ?? 0) + 1;
     if (e.type === 'DiceRolled') {
       state.dice = { d1: e.d1, d2: e.d2, player: e.player };
       state.rolls.push(e.d1 + e.d2);
@@ -384,6 +391,8 @@ function actions_onLeft(): void {
   state.update = null;
   state.log = [];
   state.lastLogSeq = 0;
+  state.defenders = {};
+  state.stats = newStats();
   state.dice = null;
   state.rolls = [];
   state.modal = null;

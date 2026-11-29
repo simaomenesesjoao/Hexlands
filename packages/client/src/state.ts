@@ -1,5 +1,6 @@
 import type { Card, Command, GameEvent, ProgressCard } from '@hexlands/engine';
 import type { Update, Welcome } from './net.ts';
+import { newStats, type GameStats } from './stats.ts';
 
 export interface LogLine {
   seq: number;
@@ -21,6 +22,7 @@ export type Modal =
   | { kind: 'steal' }
   | { kind: 'leave' }
   | { kind: 'dice' }
+  | { kind: 'stats' }
   | { kind: 'host' }
   | { kind: 'help' };
 
@@ -55,6 +57,9 @@ export interface AppState {
   update: Update | null;
   log: LogLine[];
   lastLogSeq: number;
+  /** Defender of Catan points per player, counted from the barbarian attacks seen in the log. */
+  defenders: Record<string, number>;
+  stats: GameStats;
   flash: Set<string>;
   /** Sum of every roll so far this game (rebuilt from the event history on join). */
   rolls: number[];
@@ -87,6 +92,8 @@ export function newState(): AppState {
     update: null,
     log: [],
     lastLogSeq: 0,
+    defenders: {},
+    stats: newStats(),
     flash: new Set(),
     rolls: [],
     fx: newFx(),

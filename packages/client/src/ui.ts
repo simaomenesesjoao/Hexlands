@@ -407,7 +407,7 @@ export function renderGame(s: AppState, a: Actions): HTMLElement {
     h('button', { class: 'small danger', id: 'leave-game', onClick: () => a.setModal({ kind: 'leave' }) }, 'Leave game'),
   );
 
-  const players = h('div', { class: 'panel', id: 'players' },
+  const players = h('div', { class: 'players-col', id: 'players' },
     view.players.map((p) => {
       // victory point cards in my own hand: shown only to me, as 7+1
       const hidden = p.id === view.me ? Math.max(0, view.myPoints - p.points) : 0;
@@ -416,27 +416,36 @@ export function renderGame(s: AppState, a: Actions): HTMLElement {
       const gained = s.fx.gains.filter((x) => x.player === p.id && fxAge(x.at, 1500) !== null);
       const gainAge = gained.length ? fxAge(gained[0].at, 1500)! : null;
       const awardAge = fxAge(s.fx.award[p.id], 1200);
-      return h('div', { class: `pl${p.id === currentPlayer ? ' turn' : ''}${rowAge === null ? '' : ` fx-${row.kind}`}`, 'data-player': p.id, style: rowAge === null ? undefined : { '--fx-d': `-${rowAge}ms` } },
-        h('span', { class: 'dot', title: `${p.name}'s colour`, style: { background: COLOR_HEX[p.color] } }),
-        h('div', {},
-          h('div', { class: 'name' }, p.name, p.id === view.me && h('span', { class: 'muted' }, ' (you)'), ' ', p.kind !== 'human' && h('span', { class: 'badge', title: p.kind === 'bot' ? 'Played by a built-in bot' : 'Played by an external bot over the API' }, p.kind === 'bot' ? 'bot' : 'ext')),
-          h('div', { class: 'stats' },
-            h('span', { title: 'Resource cards', class: 'cards' }, `🂠 ${p.handCount}`, gainAge !== null && h('span', { class: 'pl-gain', style: { '--fx-d': `-${gainAge}ms` } }, `+${gained.reduce((n, x) => n + x.n, 0)}`)),
-            !ck && h('span', { title: 'Development cards' }, `🃏 ${p.devCount}`),
-            !ck && h('span', { class: 'stat-knights', title: 'Knights played (3 or more can win Largest Army)' }, `⚔ ${p.knightsPlayed}`),
-            h('span', { class: 'stat-road', title: sf ? 'Longest continuous route of roads and ships (5 or more can win Longest Road)' : 'Longest continuous road (5 or more can win Longest Road)' }, `🛣 ${p.roadLength}`),
-            sf && h('span', { class: 'stat-ships', title: 'Ships built' }, `⛵ ${15 - p.ships}`),
-            ck && h('span', { class: 'stat-strength', title: 'Strength of active knights (basic 1, strong 2, mighty 3): what the barbarians must get past' }, `🛡 ${p.knightStrength}`),
-            ck && h('span', { class: 'stat-improve', title: `City improvements: trade ${p.improvements.trade}, politics ${p.improvements.politics}, science ${p.improvements.science}` }, TRACKS.map((t) => `${TRACK_INFO[t].icon}${p.improvements[t]}`).join(' ')),
-            ck && h('span', { title: 'Progress cards in hand' }, `📜 ${p.progressCount}`),
-          ),
-          (view.longestRoad.player === p.id || view.largestArmy.player === p.id) && h('div', { class: `award${awardAge === null ? '' : ' fx-award'}`, style: awardAge === null ? undefined : { '--fx-d': `-${awardAge}ms` }, title: 'Each award is worth 2 victory points' },
-            view.longestRoad.player === p.id && `🛣 Longest road (${view.longestRoad.length}) `,
-            view.largestArmy.player === p.id && `⚔ Largest army (${view.largestArmy.size})`,
-          ),
-        ),
-        h('div', { class: 'vp', title: hidden > 0 && p.id === view.me ? `${p.points} visible victory points + ${hidden} hidden victory point card${hidden === 1 ? '' : 's'} (only you can see these)` : 'Victory points' },
-          String(p.points), hidden > 0 && p.id === view.me && h('span', { class: 'vp-hidden' }, `+${hidden}`)),
+      const hasRoad = view.longestRoad.player === p.id;
+      const hasArmy = view.largestArmy.player === p.id;
+      const defenders = s.defenders[p.id] ?? 0;
+      const award = awardAge === null ? '' : ' fx-award';
+      const awardStyle = awardAge === null ? undefined : { '--fx-d': `-${awardAge}ms` };
+      return h('div', { class: `pl${p.id === currentPlayer ? ' turn' : ''}${p.id === view.me ? ' me' : ''}${rowAge === null ? '' : ` fx-${row.kind}`}`, 'data-player': p.id, style: { ...(rowAge === null ? {} : { '--fx-d': `-${rowAge}ms` }), '--c': COLOR_HEX[p.color] } },
+        h('div', { class: 'pl-head' },
+          h('span', { class: 'name', title: `${p.name}'s colour is on the left edge` }, p.name, p.id === view.me && h('span', { class: 'muted' }, ' (you)')),
+          p.kind !== 'human' && h('span', { class: 'badge', title: p.kind === 'bot' ? 'Played by a built-in bot' : 'Played by an external bot over the API' }, p.kind === 'bot' ? 'bot' : 'ext'),
+          p.id === currentPlayer && h('span', { class: 'turnflag' }, 'TURN'),
+          h('div', { class: 'vp', title: hidden > 0 ? `${p.points} visible victory points + ${hidden} hidden victory point card${hidden === 1 ? '' : 's'} (only you can see these)` : 'Victory points' },
+            String(p.points), hidden > 0 && h('span', { class: 'vp-hidden' }, `+${hidden}`))),
+        h('div', { class: 'stats' },
+          h('span', { title: 'Resource cards', class: 'cards' }, `🂠 ${p.handCount}`, gainAge !== null && h('span', { class: 'pl-gain', style: { '--fx-d': `-${gainAge}ms` } }, `+${gained.reduce((n, x) => n + x.n, 0)}`)),
+          ck && h('span', { title: 'Progress cards in hand' }, `📜 ${p.progressCount}`),
+          ck && h('span', { class: 'stat-strength', title: 'Strength of active knights (basic 1, strong 2, mighty 3): what the barbarians must get past' }, `⚔ ${p.knightStrength}`),
+          !ck && h('span', { title: 'Development cards' }, `🃏 ${p.devCount}`),
+          !ck && h('span', { class: `stat-knights${hasArmy ? ` gold${award}` : ''}`, style: hasArmy ? awardStyle : undefined, title: hasArmy ? 'Largest army: 2 victory points' : 'Knights played (3 or more can win Largest Army)' }, `⚔ ${p.knightsPlayed}`),
+          h('span', { class: `stat-road${hasRoad ? ` gold${award}` : ''}`, style: hasRoad ? awardStyle : undefined, title: hasRoad ? 'Longest road: 2 victory points' : sf ? 'Longest continuous route of roads and ships (5 or more can win Longest Road)' : 'Longest continuous road (5 or more can win Longest Road)' }, `🛣 ${p.roadLength}`),
+          sf && h('span', { class: 'stat-ships', title: 'Ships built' }, `⛵ ${15 - p.ships}`),
+          view.merchant?.player === p.id && h('span', { class: 'stat-merchant gold', title: 'Holds the Merchant: 1 victory point, and the resource of its hex trades 2:1' }, '🧳 Merchant'),
+          ck && h('span', { class: `stat-defender${defenders > 0 ? ' gold' : ''}`, title: 'Defender of Catan points: 1 victory point each, for leading the defence against the barbarians' }, `🛡 ${defenders}`)),
+        ck && h('div', { class: 'imps-mini' }, TRACKS.map((t) => {
+          const info = TRACK_INFO[t];
+          const holder = view.metropolis[t]?.player === p.id;
+          return h('div', { class: 'imp-row', title: `${info.name}: level ${p.improvements[t]} of 5${holder ? ' (metropolis: 2 points)' : ''}` },
+            h('span', { class: 'imp-ico' }, info.icon),
+            h('span', { class: 'pips' }, Array.from({ length: 5 }, (_, i) => h('i', { class: `${i < p.improvements[t] ? 'on' : ''}${i === 3 && holder ? ' m' : ''}`, style: i < p.improvements[t] ? { background: info.color, borderColor: info.color } : undefined }))),
+            h('span', { class: 'metro' }, holder ? '🏙 +2' : ''));
+        })),
       );
     }),
   );
@@ -473,8 +482,9 @@ export function renderGame(s: AppState, a: Actions): HTMLElement {
     top,
     s.notice && h('div', { class: `notice toast ${s.notice.kind}`, id: 'toast' }, s.notice.text),
     h('div', { class: 'game' },
+      players,
       h('div', { class: 'main' }, boardWrap, h('div', { class: 'bottom' }, hand, actions)),
-      h('div', { class: 'side' }, logPanel, inPlay, ck && ckPanel(view, legal, a), players, turnbar),
+      h('div', { class: 'side' }, logPanel, inPlay, ck && ckPanel(view, legal, a), turnbar),
     ),
   );
 }
@@ -725,6 +735,59 @@ export function renderModal(s: AppState, a: Actions): HTMLElement | null {
       h('div', { class: 'modal' }, h('h2', {}, title), ...body, h('div', { class: 'row', style: { marginTop: '12px', justifyContent: 'flex-end' } }, h('button', { onClick: close }, 'Close'))));
 
   switch (m.kind) {
+    case 'stats': {
+      const ck = view.settings.expansions.includes('citiesKnights');
+      const sf = view.settings.expansions.includes('seafarers');
+      const ps = [...view.players].sort((x, y) => y.points - x.points);
+      const g = (id: string) => s.stats.players[id];
+      const rolls = s.rolls;
+      const counts = Array.from({ length: 11 }, (_, i) => rolls.filter((r) => r === i + 2).length);
+      const maxCount = Math.max(1, ...counts);
+      const common = counts.indexOf(Math.max(...counts)) + 2;
+      const cardKinds = cardOrder(ck);
+      type Row = { label: string; vals: number[]; hide?: boolean };
+      const sum = (r: Partial<Record<Card, number>>) => Object.values(r).reduce((n, x) => n + (x ?? 0), 0);
+      const sections: { title: string; rows: Row[] }[] = [
+        { title: 'Score', rows: [
+          { label: 'Victory points', vals: ps.map((p) => p.id === view.me ? view.myPoints : p.points) },
+          { label: 'Longest road', vals: ps.map((p) => p.roadLength) },
+        ] },
+        { title: 'Resources received', rows: [
+          { label: 'Total', vals: ps.map((p) => sum(g(p.id)?.gained ?? {})) },
+          ...cardKinds.map((c) => ({ label: `${RES_ICON[c]} ${RES_NAME[c]}`, vals: ps.map((p) => g(p.id)?.gained[c] ?? 0) })),
+        ] },
+        { title: 'Robber and trading', rows: [
+          { label: 'Robber moves', vals: ps.map((p) => g(p.id)?.robberMoves ?? 0) },
+          { label: 'Cards taken from others', vals: ps.map((p) => g(p.id)?.stolen ?? 0) },
+          { label: 'Cards taken from them', vals: ps.map((p) => g(p.id)?.robbed ?? 0) },
+          { label: 'Discarded to a 7', vals: ps.map((p) => g(p.id)?.discarded ?? 0) },
+          { label: 'Trades with players', vals: ps.map((p) => g(p.id)?.trades ?? 0) },
+          { label: 'Trades with the bank', vals: ps.map((p) => g(p.id)?.bankTrades ?? 0) },
+        ] },
+        { title: 'Built', rows: [
+          { label: '🛣 Roads', vals: ps.map((p) => g(p.id)?.built.road ?? 0) },
+          { label: '🏠 Settlements', vals: ps.map((p) => g(p.id)?.built.settlement ?? 0) },
+          { label: '🏰 Cities', vals: ps.map((p) => g(p.id)?.built.city ?? 0) },
+          { label: '⛵ Ships', vals: ps.map((p) => g(p.id)?.built.ship ?? 0), hide: !sf },
+          { label: '🛡️ Knights hired', vals: ps.map((p) => g(p.id)?.built.knight ?? 0), hide: !ck },
+          { label: '⚔ Knights played', vals: ps.map((p) => g(p.id)?.knightsPlayed ?? 0), hide: ck },
+        ] },
+      ];
+      const cell = (row: Row, i: number) => {
+        const best = Math.max(...row.vals);
+        return h('td', { class: row.vals[i] === best && best > 0 ? 'best' : '' }, String(row.vals[i]));
+      };
+      return h('div', { class: 'modal-bg', onClick: (e: Event) => e.target === e.currentTarget && close() },
+        h('div', { class: 'modal stats-modal', id: 'stats' },
+          h('h2', {}, '📊 Game statistics'),
+          h('div', { class: 'muted' }, `${s.stats.turns} turns · ${rolls.length} dice rolls${rolls.length ? ` · most often ${common} (${counts[common - 2]}×) · ${counts[5]} sevens` : ''}`),
+          h('div', { class: 'dice-hist' }, counts.map((c, i) => h('div', { class: 'dice-col', title: `${i + 2}: ${c} time${c === 1 ? '' : 's'}` }, h('div', { class: `bar${i === 5 ? ' seven' : ''}`, style: { height: `${Math.round((100 * c) / maxCount)}%` } }), h('span', {}, String(i + 2))))),
+          h('table', { class: 'stats-table' },
+            h('thead', {}, h('tr', {}, h('th', {}), ps.map((p) => h('th', {}, h('span', { class: 'dot', style: { background: COLOR_HEX[p.color] } }), ' ', p.name, p.id === view.winner && ' 🏆')))),
+            sections.map((sec) => h('tbody', {}, h('tr', { class: 'sec' }, h('th', { colspan: String(ps.length + 1) }, sec.title)),
+              sec.rows.filter((r) => !r.hide).map((r) => h('tr', {}, h('td', { class: 'lbl' }, r.label), ps.map((_, i) => cell(r, i))))))),
+          h('div', { class: 'row', style: { marginTop: '12px', justifyContent: 'flex-end' } }, h('button', { class: 'primary', onClick: close }, 'Back'))));
+    }
     case 'confirm': {
       const c = m.cmd;
       const cost = costOf(view, c);
@@ -969,7 +1032,7 @@ export function renderOverlay(s: AppState, a: Actions): HTMLElement | null {
     return h('div', { class: 'overlay', id: 'winner' }, confettiAge !== null && confetti(confettiAge), h('div', { class: 'box' },
       h('h2', {}, `🏆 ${v.players.find((p) => p.id === v.winner)?.name ?? 'Someone'} wins!`),
       h('div', { class: 'scoreboard' }, ranking.map((p) => h('div', { class: 'player-line' }, h('span', { class: 'dot', style: { background: COLOR_HEX[p.color] } }), h('b', {}, p.name), h('span', { style: { flex: '1' } }), `${p.points} points`))),
-      h('div', { class: 'row', style: { justifyContent: 'center' } }, h('button', { onClick: () => a.setModal({ kind: 'help' }) }, 'Close'), h('button', { class: 'primary', onClick: () => a.leave() }, 'Back to start')),
+      h('div', { class: 'row', style: { justifyContent: 'center' } }, h('button', { id: 'show-stats', onClick: () => a.setModal({ kind: 'stats' }) }, '📊 Statistics'), h('button', { onClick: () => a.setModal({ kind: 'help' }) }, 'Close'), h('button', { class: 'primary', onClick: () => a.leave() }, 'Back to start')),
     ));
   }
   return null;
