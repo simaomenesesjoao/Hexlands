@@ -242,7 +242,7 @@ export const greedyStrategy: Strategy = {
 /** The lookahead bot is slow (seconds per move) and no stronger than the planner yet, so it is only offered when asked for. */
 const EXTRA: Record<string, Strategy> = process.env.HEXLANDS_LOOKAHEAD || process.env.BOT === 'lookahead'
   ? {
-    lookahead: makeLookahead(makePlanner(greedyStrategy), greedyStrategy, { samples: 12, horizon: 8 }),
+    lookahead: makeLookahead(makePlanner(greedyStrategy), greedyStrategy, { samples: Number(process.env.LA_SAMPLES ?? 24), horizon: Number(process.env.LA_HORIZON ?? 8), margin: Number(process.env.LA_MARGIN ?? 1), zscore: Number(process.env.LA_Z ?? 1.5) }),
     }
   : {};
 
