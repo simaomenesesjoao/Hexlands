@@ -364,3 +364,6 @@ button.progress-card sup { font-size: 11px; }
 .tip-slot.miss { background: transparent; border-color: rgba(255,255,255,0.28); border-style: dashed; filter: grayscale(1); opacity: 0.35; }
 .tip-note.ok { color: #8fd18f; }
 .tip-note.bad { color: #f0907f; }
+.modal.confirm { max-width: 360px; }
+.confirm-cost { margin-top: 10px; }
+.confirm-cost .tip-slot { width: 34px; height: 40px; font-size: 22px; }

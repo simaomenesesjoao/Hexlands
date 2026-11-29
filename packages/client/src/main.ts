@@ -1,12 +1,12 @@
 import './style.css';
-import { type GameEvent } from '@hexlands/engine';
+import { type Command, type GameEvent } from '@hexlands/engine';
 import { $, h } from './dom.ts';
 import { describeEvent, fmtLeft } from './format.ts';
 import { Net, type Notice, type Update } from './net.ts';
 import { playBell, playDice, playFanfare, playTrade } from './sound.ts';
 import { newState, zeroBundle, type LogLine, type Modal } from './state.ts';
 import { installTips } from './tip.ts';
-import { renderConnect, renderGame, renderLobby, renderModal, renderOverlay, type Actions } from './ui.ts';
+import { needsConfirm, renderConnect, renderGame, renderLobby, renderModal, renderOverlay, type Actions } from './ui.ts';
 
 installTips();
 const state = newState();
@@ -286,6 +286,7 @@ function ingest(u: Update): void {
     if (m.kind === 'decision' && !legal.commands.some((c) => DECISIONS.includes(c.type))) state.modal = null;
     if (m.kind === 'alchemist' && !legal.commands.some((c) => c.type === 'PlayProgress' && c.card === 'alchemist')) state.modal = null;
     if (m.kind === 'progress' && !legal.commands.some((c) => c.type === 'PlayProgress' && c.card === m.card)) state.modal = null;
+    if (m.kind === 'confirm' && (u.view.phase !== 'playing' || u.view.turn?.player !== u.view.me)) state.modal = null;
     if (m.kind === 'steal' && !legal.commands.some((c) => c.type === 'StealFrom')) state.modal = null;
     if (m.kind === 'bank' && !legal.commands.some((c) => c.type === 'BankTrade')) state.modal = null;
     if (m.kind === 'propose' && !legal.parameterized.some((p) => p.type === 'ProposeTrade')) state.modal = null;
@@ -327,7 +328,18 @@ const actions: Actions = {
     net.join({ name, room: code.toUpperCase() });
   },
   command(cmd) {
+    const view = state.update?.view;
+    if (view && needsConfirm(view, cmd)) {
+      state.select = null;
+      state.modal = { kind: 'confirm', cmd: cmd as Command };
+      render();
+      return;
+    }
+    actions.run(cmd);
+  },
+  run(cmd) {
     state.select = null;
+    if (state.modal?.kind === 'confirm') state.modal = null;
     armIdleBanner();
     net.command(cmd);
   },

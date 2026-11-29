@@ -27,10 +27,15 @@ function costTipRaw(view: PlayerView, title: string, cost: Partial<Record<Card, 
   return JSON.stringify(tip);
 }
 
-function render(tip: CostTip): HTMLElement {
-  const groups = tip.need.map(([card, n]) =>
+/** The row of slots: one per card needed, filled when you hold it. */
+export function costSlots(need: [Card, number][], have: Partial<Record<Card, number>>): HTMLElement[] {
+  return need.map(([card, n]) =>
     h('div', { class: 'tip-group' },
-      Array.from({ length: n }, (_, i) => h('span', { class: `tip-slot${i < (tip.have[card] ?? 0) ? ' have' : ' miss'}`, title: RES_NAME[card] }, RES_ICON[card]))));
+      Array.from({ length: n }, (_, i) => h('span', { class: `tip-slot${i < (have[card] ?? 0) ? ' have' : ' miss'}`, title: RES_NAME[card] }, RES_ICON[card]))));
+}
+
+function render(tip: CostTip): HTMLElement {
+  const groups = costSlots(tip.need, tip.have);
   const enough = tip.need.every(([c, n]) => (tip.have[c] ?? 0) >= n);
   return h('div', { class: 'tip-box' },
     h('div', { class: 'tip-title' }, tip.title),

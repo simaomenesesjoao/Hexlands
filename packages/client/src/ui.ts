@@ -17,7 +17,7 @@ import {
 import { setSound, soundOn } from './sound.ts';
 import { renderBoardSvg } from './board.ts';
 import { h, replace } from './dom.ts';
-import { costTip } from './tip.ts';
+import { costSlots, costTip } from './tip.ts';
 import {
   COLOR_HEX,
   DEV_HELP,
@@ -38,6 +38,8 @@ export interface Actions {
   createRoom(name: string): void;
   joinRoom(name: string, code: string): void;
   command(cmd: Record<string, unknown> | Command): void;
+  /** Send a command without asking for confirmation (used by the confirm dialog). */
+  run(cmd: Record<string, unknown> | Command): void;
   addBot(strategy: string): void;
   kick(id: string): void;
   leave(): void;
@@ -681,6 +683,37 @@ function tradePanel(view: PlayerView, legal: LegalActions, a: Actions, t: Trade,
 
 // ------------------------------------------------------------------- modals
 
+const BUILD_COST: Partial<Record<Command['type'], keyof typeof COST>> = {
+  BuildRoad: 'road', BuildSettlement: 'settlement', BuildCity: 'city', BuildShip: 'ship', BuildWall: 'wall', HireKnight: 'knight', BuyDevCard: 'dev',
+};
+const BUILD_NAME: Partial<Record<Command['type'], string>> = {
+  BuildRoad: 'Build a road', BuildSettlement: 'Build a settlement', BuildCity: 'Upgrade to a city', BuildShip: 'Build a ship', BuildWall: 'Build a city wall',
+  HireKnight: 'Hire a knight', BuyDevCard: 'Buy a development card',
+};
+
+/** What a confirmed action costs right now (discounts applied); null when it costs nothing or needs no confirmation. */
+function costOf(view: PlayerView, cmd: Command): Partial<Record<Card, number>> | null {
+  if (cmd.type === 'Improve') {
+    const me = view.players.find((p) => p.id === view.me);
+    const level = me?.improvements[cmd.track] ?? 0;
+    return { [TRACK_INFO[cmd.track].card]: Math.max(1, level + 1 - (view.turn?.improveDiscount ? 1 : 0)) };
+  }
+  const k = BUILD_COST[cmd.type];
+  if (!k) return null;
+  if (k === 'city' && view.turn?.cityDiscount) return COST.cityMedicine;
+  return COST[k];
+}
+
+/** Paid builds, improvements and progress cards ask first. Free placements (setup, Road Building, rewards) don't. */
+export function needsConfirm(view: PlayerView, cmd: Record<string, unknown> | Command): boolean {
+  const c = cmd as Command;
+  if (view.phase !== 'playing') return false;
+  if (c.type === 'PlayProgress') return true;
+  const cost = costOf(view, c);
+  if (!cost) return false;
+  return Object.entries(cost).every(([card, n]) => ((view.myHand as Record<string, number>)[card] ?? 0) >= (n ?? 0));
+}
+
 export function renderModal(s: AppState, a: Actions): HTMLElement | null {
   const m = s.modal;
   const u = s.update;
@@ -692,6 +725,21 @@ export function renderModal(s: AppState, a: Actions): HTMLElement | null {
       h('div', { class: 'modal' }, h('h2', {}, title), ...body, h('div', { class: 'row', style: { marginTop: '12px', justifyContent: 'flex-end' } }, h('button', { onClick: close }, 'Close'))));
 
   switch (m.kind) {
+    case 'confirm': {
+      const c = m.cmd;
+      const cost = costOf(view, c);
+      const info = c.type === 'PlayProgress' ? PROGRESS_INFO[c.card] : null;
+      const title = info ? `${info.icon} Play ${info.name}?` : `${c.type === 'Improve' ? `${TRACK_INFO[c.track].name} → level ${(view.players.find((p) => p.id === view.me)?.improvements[c.track] ?? 0) + 1}` : BUILD_NAME[c.type] ?? c.type}?`;
+      const need = cost ? cardOrder(true).filter((r) => (cost[r] ?? 0) > 0).map((r) => [r, cost[r]!] as [Card, number]) : [];
+      return h('div', { class: 'modal-bg', onClick: (e: Event) => e.target === e.currentTarget && close() },
+        h('div', { class: 'modal confirm', role: 'dialog', onKeydown: (e: KeyboardEvent) => e.key === 'Escape' && close() },
+          h('h2', {}, title),
+          info && h('div', { class: 'muted' }, info.help),
+          need.length > 0 && h('div', { class: 'tip-cost confirm-cost' }, costSlots(need, view.myHand)),
+          h('div', { class: 'row', style: { marginTop: '12px', justifyContent: 'flex-end' } },
+            h('button', { onClick: close }, 'Cancel'),
+            h('button', { class: 'primary', id: 'confirm-yes', autofocus: true, onClick: () => a.run(c) }, 'Confirm'))));
+    }
     case 'bank': {
       const trades = cmdsOf(legal, 'BankTrade');
       const gives = cardOrder(true).filter((r) => trades.some((t) => t.give === r));
@@ -768,7 +816,7 @@ export function renderModal(s: AppState, a: Actions): HTMLElement | null {
           if (c.type !== 'PlayProgress') return null;
           const who = c.victim ? (view.players.find((p) => p.id === c.victim)?.name ?? c.victim) : '';
           const label = c.resource ? `${RES_ICON[c.resource]} ${RES_NAME[c.resource]}` : c.cards ? `${who}: take ${bundleText(c.cards)}` : who || 'Play';
-          return h('button', { class: 'primary', onClick: () => { a.command(stripPlayerCmd(c)); close(); } }, label);
+          return h('button', { class: 'primary', onClick: () => { a.run(stripPlayerCmd(c)); close(); } }, label);
         })),
       );
     }
@@ -779,7 +827,7 @@ export function renderModal(s: AppState, a: Actions): HTMLElement | null {
       return wrap('⚗️ Alchemist: choose the dice',
         h('div', { class: 'muted' }, 'Both dice are yours to pick for this roll. The event die is still rolled.'),
         row('White die', 'd1'), row('Red die', 'd2'),
-        h('div', { class: 'row', style: { marginTop: '10px' } }, h('button', { class: 'primary', id: 'confirm-alchemist', onClick: () => { a.command({ type: 'PlayProgress', card: 'alchemist', dice: [m.d1, m.d2] }); close(); } }, `Use ${m.d1} + ${m.d2} = ${m.d1 + m.d2}`)));
+        h('div', { class: 'row', style: { marginTop: '10px' } }, h('button', { class: 'primary', id: 'confirm-alchemist', onClick: () => { a.run({ type: 'PlayProgress', card: 'alchemist', dice: [m.d1, m.d2] }); close(); } }, `Use ${m.d1} + ${m.d2} = ${m.d1 + m.d2}`)));
     }
     case 'decision': {
       const opts = legal.commands.filter((c) => ['GiveCards', 'TakeProgress', 'PickProgressDeck', 'DiscardProgress'].includes(c.type));

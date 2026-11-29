@@ -1,4 +1,4 @@
-import type { Card, GameEvent, ProgressCard } from '@hexlands/engine';
+import type { Card, Command, GameEvent, ProgressCard } from '@hexlands/engine';
 import type { Update, Welcome } from './net.ts';
 
 export interface LogLine {
@@ -8,6 +8,7 @@ export interface LogLine {
 }
 
 export type Modal =
+  | { kind: 'confirm'; cmd: Command }
   | { kind: 'bank'; give?: Card }
   | { kind: 'propose'; give: Record<Card, number>; get: Record<Card, number>; to: string[] }
   | { kind: 'discard'; counts: Record<Card, number> }

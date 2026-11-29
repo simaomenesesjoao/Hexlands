@@ -98,6 +98,7 @@ export async function actOnce(page: Page): Promise<boolean> {
     }
     return false;
   };
+  if (await clickFirst('#confirm-yes')) return true; // paid builds and progress cards ask first
   if (await clickFirst('.knight-dest')) return true; // set a knight down, give one up, lose a city
   if (await clickFirst('.robber-target')) return true;
   if (await page.locator('.pirate-target').count() && !(await page.locator('.robber-target').count())) return clickFirst('.pirate-target');

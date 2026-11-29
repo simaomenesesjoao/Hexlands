@@ -545,6 +545,7 @@ test('Cities & Knights: commodities, the event die, knights you hire, activate a
 
   await myMainTurn(page, { sheep: 3, ore: 3, wheat: 3, cloth: 3, brick: 2 });
   await page.locator('.knight-target').first().click({ force: true });
+  await page.click('#confirm-yes');
   await expect(page.locator('.knight.off')).toHaveCount(1);
   await page.locator('.select-target').first().click({ force: true });
   await expect(page.locator('#pick-bar')).toBeVisible();
@@ -553,6 +554,7 @@ test('Cities & Knights: commodities, the event die, knights you hire, activate a
   await expect(page.locator('.knight.on')).toHaveCount(1);
   // an improvement, paid in cloth
   await page.click('[data-improve="trade"]');
+  await page.click('#confirm-yes');
   await expect(page.locator('.imp[data-track="trade"] .pips i.on')).toHaveCount(1);
   await page.screenshot({ path: 'e2e/results/ck-board.png' });
   await autoPlay(page, (s) => s.phase === 'finished' || s.turnNumber >= 40, 120_000);
@@ -590,6 +592,7 @@ test('Cities & Knights progress cards: Alchemist picks the dice, Inventor swaps 
   const picks = page.locator('.select-target');
   await picks.nth(0).click({ force: true });
   await picks.nth(1).click({ force: true });
+  await page.click('#confirm-yes');
   await expect.poll(() => page.evaluate(() => JSON.stringify((window as any).__hexlands.state.update.view.tiles.map((t: any) => t.number)))).not.toBe(before);
   await expect(page.locator('#log')).toContainText('swapped two number tokens');
   await page.screenshot({ path: 'e2e/results/ck-progress.png' });
