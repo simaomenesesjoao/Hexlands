@@ -23,6 +23,8 @@ export class Ledger {
   readonly received: Record<PlayerId, Record<string, number>> = {};
   /** Which kinds of cards a player has been seen to want (what they asked for in trades). */
   readonly wanted: Record<PlayerId, Record<string, number>> = {};
+  /** Development cards that have been played (they are public), by kind. */
+  readonly played: Record<string, number> = {};
   private cursor = 0;
 
   constructor(readonly viewer: PlayerId) {}
@@ -37,6 +39,7 @@ export class Ledger {
     for (const k of Object.keys(this.hands)) delete this.hands[k];
     for (const k of Object.keys(this.received)) delete this.received[k];
     for (const k of Object.keys(this.wanted)) delete this.wanted[k];
+    for (const k of Object.keys(this.played)) delete this.played[k];
     this.cursor = 0;
   }
 
@@ -98,10 +101,14 @@ export class Ledger {
       case 'TradeProposed':
         for (const [k, n] of Object.entries(e.get)) { const w = (this.wanted[e.from] ??= {}); w[k] = (w[k] ?? 0) + (n ?? 0); }
         break;
+      case 'KnightPlayed': this.played.knight = (this.played.knight ?? 0) + 1; break;
+      case 'RoadBuildingPlayed': this.played.roadBuilding = (this.played.roadBuilding ?? 0) + 1; break;
       case 'YearOfPlentyPlayed':
+        this.played.yearOfPlenty = (this.played.yearOfPlenty ?? 0) + 1;
         this.gain(e.player, e.resources);
         break;
       case 'MonopolyPlayed': {
+        this.played.monopoly = (this.played.monopoly ?? 0) + 1;
         let total = 0;
         for (const [p, n] of Object.entries(e.taken)) {
           this.spend(p, { [e.resource]: n });

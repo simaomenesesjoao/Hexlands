@@ -3,6 +3,7 @@ import { CARDS, RESOURCES, type Command, type LegalActions, type PlayerId, type 
 import { pick, type Rng } from './rng.ts';
 import type { Ledger } from './ledger.ts';
 import { makePlanner } from './planner.ts';
+import { makeLookahead } from './lookahead.ts';
 import type { PlayerView } from './views.ts';
 
 /**
@@ -238,7 +239,15 @@ export const greedyStrategy: Strategy = {
   },
 };
 
+/** The lookahead bot is slow (seconds per move) and no stronger than the planner yet, so it is only offered when asked for. */
+const EXTRA: Record<string, Strategy> = process.env.HEXLANDS_LOOKAHEAD || process.env.BOT === 'lookahead'
+  ? {
+    lookahead: makeLookahead(makePlanner(greedyStrategy), greedyStrategy, { samples: 12, horizon: 8 }),
+    }
+  : {};
+
 export const STRATEGIES: Record<string, Strategy> = {
+  ...EXTRA,
   random: randomStrategy,
   greedy: greedyStrategy,
   planner: makePlanner(greedyStrategy),

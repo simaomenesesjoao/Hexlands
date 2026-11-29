@@ -5,10 +5,11 @@ const games = Number(process.argv[2] ?? 40);
 const exp = (process.argv[3] ?? '').split(',').filter(Boolean);
 const wins: Record<string, number> = {};
 let stuck = 0, unfinished = 0, turns = 0, played = 0;
-for (let seed = 1; seed <= games; seed++) {
+const start = Number(process.env.START ?? 1);
+for (let seed = start; seed < start + games; seed++) {
   const seat = seed % 4;
   const strategies = ['greedy', 'greedy', 'greedy', 'greedy'];
-  strategies[seat] = 'planner';
+  strategies[seat] = process.env.BOT ?? 'planner';
   const r = runGame({ seed: 5000 + seed, strategies, settings: exp.length ? { expansions: exp as never } : undefined, maxSteps: 60000 });
   if (r.stuck) stuck++;
   if (!r.finished) { unfinished++; continue; }
