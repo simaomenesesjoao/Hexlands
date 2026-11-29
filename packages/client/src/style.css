@@ -352,3 +352,15 @@ button.progress-card sup { font-size: 11px; }
 .chest { filter: drop-shadow(0 0 0.04px #ffe066); }
 .ship-target.push { stroke: rgba(255, 140, 140, 0.7); }
 .target.hint { animation: hint 0.5s ease-in-out 5; }
+
+/* Cost tooltip: one slot per card needed, filled when you hold it */
+.tip { position: fixed; z-index: 1000; pointer-events: none; }
+.tip-box { background: #1d2330; color: #f2efe6; border: 1px solid rgba(255,255,255,0.18); border-radius: 8px; padding: 8px 10px; box-shadow: 0 4px 14px rgba(0,0,0,0.4); font-size: 12px; max-width: 240px; }
+.tip-title { font-weight: 600; margin-bottom: 6px; }
+.tip-cost { display: flex; gap: 10px; margin-bottom: 6px; }
+.tip-group { display: flex; gap: 3px; }
+.tip-slot { width: 26px; height: 30px; display: inline-flex; align-items: center; justify-content: center; font-size: 17px; border-radius: 5px; border: 1.5px solid; }
+.tip-slot.have { background: rgba(255,255,255,0.14); border-color: #8fd18f; }
+.tip-slot.miss { background: transparent; border-color: rgba(255,255,255,0.28); border-style: dashed; filter: grayscale(1); opacity: 0.35; }
+.tip-note.ok { color: #8fd18f; }
+.tip-note.bad { color: #f0907f; }

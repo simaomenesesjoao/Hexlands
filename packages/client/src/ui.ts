@@ -1,4 +1,5 @@
 import {
+  COST,
   DISCARD_LIMIT_RANGE,
   KNOWN_RULES,
   MAPS,
@@ -16,6 +17,7 @@ import {
 import { setSound, soundOn } from './sound.ts';
 import { renderBoardSvg } from './board.ts';
 import { h, replace } from './dom.ts';
+import { costTip } from './tip.ts';
 import {
   COLOR_HEX,
   DEV_HELP,
@@ -530,7 +532,7 @@ function ckPanel(view: PlayerView, legal: LegalActions, a: Actions): HTMLElement
       h('span', { class: 'imp-name', style: { color: info.color } }, `${info.icon} ${info.name}`),
       h('span', { class: 'pips' }, Array.from({ length: 5 }, (_, i) => h('i', { class: i < level ? 'on' : '', style: i < level ? { background: info.color } : undefined }))),
       holder && h('span', { class: 'metro', title: `${view.players.find((p) => p.id === holder.player)?.name} holds the ${info.name} metropolis` }, holder.player === view.me ? '🏙 you' : '🏙'),
-      h('button', { class: 'small', 'data-improve': t, disabled: !cmd, title: level >= 5 ? 'Complete' : `Improve to level ${level + 1}: costs ${level + 1} ${RES_ICON[info.card]}${cmd ? '' : '\n(not available right now)'}`, onClick: () => cmd && a.command(stripPlayerCmd(cmd)) }, level >= 5 ? 'max' : `+ ${level + 1}${RES_ICON[info.card]}`));
+      h('button', { class: 'small', 'data-improve': t, disabled: !cmd, ...(level >= 5 ? { title: 'Complete' } : { 'data-tip': costTip(view, `${info.name} → level ${level + 1}`, { [info.card]: Math.max(1, level + 1 - (view.turn?.player === view.me && view.turn.improveDiscount ? 1 : 0)) }, !!cmd, 'Needs a city without a metropolis') }), onClick: () => cmd && a.command(stripPlayerCmd(cmd)) }, level >= 5 ? 'max' : `+ ${level + 1}${RES_ICON[info.card]}`));
   });
   const owned = new Map<string, number>();
   for (const c of view.myProgress) owned.set(c.card, (owned.get(c.card) ?? 0) + 1);
@@ -598,21 +600,21 @@ function devCards(view: PlayerView, legal: LegalActions, a: Actions) {
 /** Build buttons: always listed (greyed out when impossible). One legal spot builds right away, several highlight the spots on the board. */
 function buildButtons(view: PlayerView, legal: LegalActions, a: Actions): HTMLElement[] {
   const kinds = [
-    { type: 'BuildRoad', label: '🛣', name: 'Build a road', cost: '🌲 🧱', cls: 'road-target' },
-    { type: 'BuildSettlement', label: '🏠', name: 'Build a settlement', cost: '🌲 🧱 🐑 🌾', cls: 'settle-target' },
-    { type: 'BuildCity', label: '🏰', name: 'Upgrade a settlement to a city', cost: '🌾🌾 ⛰️⛰️⛰️', cls: 'city-target' },
-    ...(withExp(view, 'seafarers') ? [{ type: 'BuildShip', label: '⛵', name: 'Build a ship', cost: '🌲 🐑', cls: 'ship-target' }] : []),
+    { type: 'BuildRoad', label: '🛣', name: 'Build a road', cost: COST.road, cls: 'road-target' },
+    { type: 'BuildSettlement', label: '🏠', name: 'Build a settlement', cost: COST.settlement, cls: 'settle-target' },
+    { type: 'BuildCity', label: '🏰', name: 'Upgrade a settlement to a city', cost: view.turn?.player === view.me && view.turn.cityDiscount ? COST.cityMedicine : COST.city, cls: 'city-target' },
+    ...(withExp(view, 'seafarers') ? [{ type: 'BuildShip', label: '⛵', name: 'Build a ship', cost: COST.ship, cls: 'ship-target' }] : []),
     ...(withExp(view, 'citiesKnights')
       ? [
-          { type: 'HireKnight', label: '🛡️', name: 'Hire a knight (starts inactive)', cost: '🐑 ⛰️', cls: 'knight-target' },
-          { type: 'BuildWall', label: '🧱', name: 'Build a city wall (+2 cards before a 7 bites)', cost: '🧱🧱', cls: 'wall-target' },
+          { type: 'HireKnight', label: '🛡️', name: 'Hire a knight (starts inactive)', cost: COST.knight, cls: 'knight-target' },
+          { type: 'BuildWall', label: '🧱', name: 'Build a city wall (+2 cards before a 7 bites)', cost: COST.wall, cls: 'wall-target' },
         ]
       : []),
-  ] as { type: Command['type']; label: string; name: string; cost: string; cls: string }[];
+  ] as { type: Command['type']; label: string; name: string; cost: Partial<Record<Card, number>>; cls: string }[];
   return kinds.map((k) => {
     const cmds = legal.commands.filter((c) => c.type === k.type);
     return h('button', {
-      class: 'build icon', 'data-build': k.type, 'aria-label': k.name, disabled: cmds.length === 0, title: `${k.name}\nCost: ${k.cost}${cmds.length === 0 ? '\n(not available right now)' : ''}`,
+      class: 'build icon', 'data-build': k.type, 'aria-label': k.name, disabled: cmds.length === 0, 'data-tip': costTip(view, k.name, k.cost, cmds.length > 0, 'No free place for it'),
       onClick: () => {
         if (cmds.length === 1) return a.command(stripPlayerCmd(cmds[0]));
         document.querySelectorAll(`.${k.cls}`).forEach((el) => {
@@ -635,7 +637,7 @@ function actionButtons(view: PlayerView, legal: LegalActions, a: Actions): HTMLE
     h('button', { id: 'bank', class: 'icon', 'aria-label': 'Bank trade', disabled: !has(legal, 'BankTrade'), title: `Bank trade\nSwap resources with the bank or a port (4:1, 3:1 or 2:1)${has(legal, 'BankTrade') ? '' : '\n(not available right now)'}`, onClick: () => a.setModal({ kind: 'bank' }) }, '🏦'),
     h('button', { id: 'propose', class: 'icon', 'aria-label': 'Trade with players', disabled: !canPropose, title: `Trade with players\nPropose a swap to the other players${canPropose ? '' : '\n(not available right now)'}`, onClick: () => a.setModal({ kind: 'propose', give: zeroBundle(), get: zeroBundle(), to: [] }) }, '🤝'),
     ...buildButtons(view, legal, a),
-    !withExp(view, 'citiesKnights') && h('button', { id: 'buy-dev', class: 'icon', 'aria-label': 'Buy a development card', disabled: !has(legal, 'BuyDevCard'), title: `Buy a development card\nCost: 🐑 🌾 ⛰️${has(legal, 'BuyDevCard') ? '' : '\n(not available right now)'}`, onClick: () => a.command({ type: 'BuyDevCard' }) }, '🃏'),
+    !withExp(view, 'citiesKnights') && h('button', { id: 'buy-dev', class: 'icon', 'aria-label': 'Buy a development card', disabled: !has(legal, 'BuyDevCard'), 'data-tip': costTip(view, 'Buy a development card', COST.dev, has(legal, 'BuyDevCard'), 'Deck is empty'), onClick: () => a.command({ type: 'BuyDevCard' }) }, '🃏'),
   ];
   // Rolling is done by clicking the dice on the board; End is the far-right button.
   const right = [

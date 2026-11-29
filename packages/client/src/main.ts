@@ -5,8 +5,10 @@ import { describeEvent, fmtLeft } from './format.ts';
 import { Net, type Notice, type Update } from './net.ts';
 import { playBell, playDice, playFanfare, playTrade } from './sound.ts';
 import { newState, zeroBundle, type LogLine, type Modal } from './state.ts';
+import { installTips } from './tip.ts';
 import { renderConnect, renderGame, renderLobby, renderModal, renderOverlay, type Actions } from './ui.ts';
 
+installTips();
 const state = newState();
 const root = $('#app')!;
 
