@@ -27,6 +27,7 @@ import {
   TURN_SECONDS_RANGE,
   VICTORY_POINTS_RANGE,
   MAX_OPEN_TRADES,
+  PROGRESS_HAND_LIMIT,
   minPlayersOf,
 } from './rules.ts';
 import { Work, Reject, fail, hooks, me, requireTurn, resumeStep, cancelTrade } from './work.ts';
@@ -167,18 +168,16 @@ function finishRoadPlacement(w: Work) {
 function finishRoll(w: Work, ctx: Ctx, roll: number) {
   const ck = citiesKnights(w.state);
   if (roll === 7) {
-    // Cities & Knights: the robber sleeps until the barbarians have attacked once
-    if (ck && w.state.barbarians.attacks === 0) {
-      w.emit({ type: 'StepChanged', step: 'main' });
-      return;
-    }
+    // Cities & Knights: the robber sleeps until the barbarians have attacked once. Players still discard
+    // down to their limit, but nobody moves the robber or steals.
+    const asleep = ck && w.state.barbarians.attacks === 0;
     const pending: Record<PlayerId, number> = {};
     for (const p of w.state.players) {
       const n = total(p.hand);
       if (n > discardLimitFor(w.state, p.id)) pending[p.id] = Math.floor(n / 2);
     }
-    if (Object.keys(pending).length > 0) w.emit({ type: 'DiscardRequired', pending });
-    else w.emit({ type: 'StepChanged', step: 'robber' });
+    if (Object.keys(pending).length > 0) w.emit(asleep ? { type: 'DiscardRequired', pending, then: 'main' } : { type: 'DiscardRequired', pending });
+    else w.emit({ type: 'StepChanged', step: asleep ? 'main' : 'robber' });
     return;
   }
   const { gains, hexes, gold } = productionFor(w.state, roll);
@@ -361,6 +360,8 @@ function handle(w: Work, cmd: Command, ctx: Ctx) {
       const tile = s.tiles.find((t) => t.id === cmd.hex);
       if (!tile) fail('no such hex');
       if (tile!.hidden) fail('that hex is still in the fog');
+      if ((s.turn!.bishop || s.turn!.chase === 'robber') && tile!.terrain === 'sea') fail('only the robber can be moved now');
+      if (s.turn!.chase === 'pirate' && tile!.terrain !== 'sea') fail('only the pirate can be moved now');
       if (tile!.terrain === 'sea') {
         // the pirate: only on water, and only while there is any
         if (cmd.hex === s.pirate) fail('the pirate must move to a different hex');
@@ -496,6 +497,11 @@ function handle(w: Work, cmd: Command, ctx: Ctx) {
     }
     case 'EndTurn': {
       requireTurn(s, cmd.player, 'main');
+      // Cities & Knights: progress cards beyond the limit of 4 are discarded at the end of your action phase
+      if (citiesKnights(s) && me(s, cmd.player).progress.length > PROGRESS_HAND_LIMIT) {
+        w.emit({ type: 'PendingAdded', pending: [{ kind: 'progressOverflow', player: cmd.player }] });
+        return;
+      }
       const idx = s.players.findIndex((p) => p.id === cmd.player);
       const next = s.players[(idx + 1) % s.players.length];
       w.emit({ type: 'TurnEnded', player: cmd.player });

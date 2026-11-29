@@ -47,7 +47,7 @@ export const MAPS: MapSpec[] = [
     deserts: 1,
     cells: treasureIslandsCells,
     requires: 'seafarers',
-    victoryPoints: (players, ck) => (ck ? (players >= 4 ? 17 : 16) : players >= 4 ? 14 : 15),
+    victoryPoints: (players, ck) => (ck ? (players >= 4 ? 16 : 17) : players >= 4 ? 14 : 15),
   },
 ];
 export const DEFAULT_MAP = 'classic';

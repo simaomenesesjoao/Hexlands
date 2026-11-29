@@ -1,5 +1,5 @@
 import { COST, canAfford, total } from './resources.ts';
-import { losableCities, metropolisVertices, placementsLeft } from './decide-ext.ts';
+import { losableCities, metropolisBlocked, metropolisVertices, placementsLeft, shipEdgesLeft } from './decide-ext.ts';
 import {
   bankRatio,
   citiesKnights,
@@ -136,10 +136,10 @@ export function legalCommands(s: GameState, id: PlayerId): LegalActions {
       if (!k.active && canAfford(p.hand, COST.activate)) commands.push({ type: 'ActivateKnight', player: id, vertex });
       const target = k.level + 1;
       const free = (turn.freePromotions ?? 0) > 0;
-      if (k.level < 3 && (free || canAfford(p.hand, COST.knight)) && knightCount(s, id, (target as 2 | 3)) < KNIGHTS_PER_LEVEL && (target < 3 || improvementLevel(p, 'politics') >= MIGHTY_KNIGHT_POLITICS)) {
+      if (k.level < 3 && !turn.knightsPromoted?.includes(vertex) && (free || canAfford(p.hand, COST.knight)) && knightCount(s, id, (target as 2 | 3)) < KNIGHTS_PER_LEVEL && (target < 3 || improvementLevel(p, 'politics') >= MIGHTY_KNIGHT_POLITICS)) {
         commands.push({ type: 'PromoteKnight', player: id, vertex });
       }
-      if (k.active && !turn.knightsUsed?.includes(vertex)) {
+      if (k.active && !turn.knightsUsed?.includes(vertex) && !turn.knightsFresh?.includes(vertex)) {
         const reach = knightReach(s, id, vertex);
         for (const to of [...reach.free, ...reach.displace]) commands.push({ type: 'MoveKnight', player: id, from: vertex, to });
       }
@@ -151,12 +151,13 @@ export function legalCommands(s: GameState, id: PlayerId): LegalActions {
     }
     if (Object.values(s.buildings).some((b) => b.owner === id && b.kind === 'city')) {
       for (const track of TRACKS) {
-        if (improvementLevel(p, track) < IMPROVE_MAX && canAfford(p.hand, improveCost(s, p, track))) commands.push({ type: 'Improve', player: id, track });
+        if (improvementLevel(p, track) < IMPROVE_MAX && canAfford(p.hand, improveCost(s, p, track)) && !metropolisBlocked(s, id, track, improvementLevel(p, track) + 1)) commands.push({ type: 'Improve', player: id, track });
       }
     }
     const my = publicVictoryPoints(s, id);
     const others = s.players.filter((o) => o.id !== id);
     const richer = others.filter((o) => publicVictoryPoints(s, o.id) > my);
+    const levelOrRicher = others.filter((o) => publicVictoryPoints(s, o.id) >= my);
     const t = topo(s);
     for (const card of new Set(p.progress.map((c) => c.card))) {
       const play = (extra: Partial<Extract<Command, { type: 'PlayProgress' }>> = {}) => commands.push({ type: 'PlayProgress', player: id, card, ...extra });
@@ -168,13 +169,13 @@ export function legalCommands(s: GameState, id: PlayerId): LegalActions {
           if (mineK.length > 0) play();
           break;
         case 'buildRoads':
-          if (p.pieces.road > 0 || p.pieces.ship > 0) play();
+          if ((p.pieces.road > 0 || p.pieces.ship > 0) && (validEdges(s, id, false).length > 0 || shipEdgesLeft(s, id))) play();
           break;
         case 'bishop':
           if (s.barbarians.attacks > 0) play();
           break;
         case 'saboteur':
-          if (richer.some((o) => total(o.hand) >= 2)) play();
+          if (levelOrRicher.some((o) => total(o.hand) >= 2)) play();
           break;
         case 'wedding':
           if (richer.some((o) => total(o.hand) > 0)) play();
@@ -213,7 +214,7 @@ export function legalCommands(s: GameState, id: PlayerId): LegalActions {
           for (const o of others) if (knightsOfPlayer(s, o.id).length > 0) play({ victim: o.id });
           break;
         case 'merchant':
-          for (const x of s.tiles) if (!x.hidden && x.terrain !== 'sea' && t.hexVertices[x.id].some((v) => s.buildings[v]?.owner === id)) play({ hexes: [x.id] });
+          for (const x of s.tiles) if (!x.hidden && x.terrain !== 'sea' && x.terrain !== 'gold' && t.hexVertices[x.id].some((v) => s.buildings[v]?.owner === id)) play({ hexes: [x.id] });
           break;
         case 'commercialHarbor':
           if (others.some((o) => COMMODITIES.some((c) => o.hand[c] > 0))) for (const resource of RESOURCES) if (p.hand[resource] > 0) play({ resource });
@@ -224,9 +225,17 @@ export function legalCommands(s: GameState, id: PlayerId): LegalActions {
 
   /** Cities & Knights: an active knight next to the robber may chase it off. */
   const chaseMoves = () => {
-    if (!citiesKnights(s) || s.barbarians.attacks === 0 || !s.robber) return;
-    const around = new Set(topo(s).hexVertices[s.robber]);
-    for (const [vertex, k] of knightsOfPlayer(s, id)) if (k.active && around.has(vertex) && !turn.knightsUsed?.includes(vertex)) commands.push({ type: 'ChaseRobber', player: id, vertex });
+    if (!citiesKnights(s) || s.barbarians.attacks === 0) return;
+    for (const piece of ['robber', 'pirate'] as const) {
+      const at = piece === 'robber' ? s.robber : s.pirate;
+      if (!at) continue;
+      const around = new Set(topo(s).hexVertices[at]);
+      for (const [vertex, k] of knightsOfPlayer(s, id)) {
+        if (k.active && around.has(vertex) && !turn.knightsUsed?.includes(vertex) && !turn.knightsFresh?.includes(vertex)) {
+          commands.push(piece === 'pirate' ? { type: 'ChaseRobber', player: id, vertex, pirate: true } : { type: 'ChaseRobber', player: id, vertex });
+        }
+      }
+    }
   };
 
   switch (turn.step) {
@@ -241,7 +250,14 @@ export function legalCommands(s: GameState, id: PlayerId): LegalActions {
       break;
     case 'robber':
       // land hexes move the robber, water hexes the pirate (fogged hexes are neither)
-      for (const t of s.tiles) if (t.id !== s.robber && t.id !== s.pirate && !t.hidden) commands.push({ type: 'MoveRobber', player: id, hex: t.id });
+      // after a knight chased one of them away, or a Bishop card, only that piece may move
+      for (const t of s.tiles) {
+        if (t.id === s.robber || t.id === s.pirate || t.hidden) continue;
+        const sea = t.terrain === 'sea';
+        if ((turn.bishop || turn.chase === 'robber') && sea) continue;
+        if (turn.chase === 'pirate' && !sea) continue;
+        commands.push({ type: 'MoveRobber', player: id, hex: t.id });
+      }
       break;
     case 'steal':
       for (const victim of victimsAt(s, turn.stealHex ?? s.robber!, id)) commands.push({ type: 'StealFrom', player: id, victim });
@@ -349,6 +365,7 @@ function decisionMoves(s: GameState, id: PlayerId, pend: Pending, commands: Comm
   const me = player(s, id)!;
   switch (pend.kind) {
     case 'place':
+      // Treason may set down a weaker knight; the plain command places the strongest one available, `level` picks another
       for (const vertex of placeSpots(s, id)) commands.push({ type: 'PlaceKnight', player: id, vertex });
       break;
     case 'giveKnight':

@@ -69,7 +69,7 @@ export type Step = 'roll' | 'discard' | 'gold' | 'choice' | 'robber' | 'steal' |
 
 /** Something a player must decide before play goes on (Cities & Knights displacements, losses, card choices; treasure picks). */
 export type Pending =
-  | { kind: 'place'; player: PlayerId; level: KnightLevel; active: boolean }
+  | { kind: 'place'; player: PlayerId; level: KnightLevel; active: boolean; /** Treason: any strength up to `level` may be set down */ orLower?: boolean }
   | { kind: 'giveKnight'; player: PlayerId; to: PlayerId }
   | { kind: 'loseCity'; player: PlayerId }
   | { kind: 'progressPick'; player: PlayerId }
@@ -150,6 +150,12 @@ export interface TurnState {
   fixedDice?: [number, number];
   /** Knights that already did their one action this turn (by the vertex they stand on). */
   knightsUsed?: VertexId[];
+  /** Knights activated this turn (by the vertex they stand on): they cannot take an action until the next turn. */
+  knightsFresh?: VertexId[];
+  /** Knights promoted this turn (by vertex): a knight is promoted at most once per turn. */
+  knightsPromoted?: VertexId[];
+  /** Which piece a knight chased away and must now move (Cities & Knights with Seafarers). */
+  chase?: 'robber' | 'pirate';
   /** Hex (land or sea) the last robber/pirate move landed on: whose cards may be stolen. */
   stealHex?: HexId;
   /** Where the turn goes once the discards are done (default: the robber step). */
@@ -244,7 +250,7 @@ export type Command =
   | { type: 'BuildShip'; player: PlayerId; edge: EdgeId }
   | { type: 'MoveShip'; player: PlayerId; from: EdgeId; to: EdgeId }
   | { type: 'ChooseGold'; player: PlayerId; resources: Res }
-  | { type: 'PlaceKnight'; player: PlayerId; vertex: VertexId }
+  | { type: 'PlaceKnight'; player: PlayerId; vertex: VertexId; level?: KnightLevel }
   | { type: 'GiveKnight'; player: PlayerId; vertex: VertexId }
   | { type: 'LoseCity'; player: PlayerId; vertex: VertexId }
   | { type: 'PickProgressDeck'; player: PlayerId; track: Track }
@@ -256,7 +262,7 @@ export type Command =
   | { type: 'ActivateKnight'; player: PlayerId; vertex: VertexId }
   | { type: 'PromoteKnight'; player: PlayerId; vertex: VertexId }
   | { type: 'MoveKnight'; player: PlayerId; from: VertexId; to: VertexId }
-  | { type: 'ChaseRobber'; player: PlayerId; vertex: VertexId }
+  | { type: 'ChaseRobber'; player: PlayerId; vertex: VertexId; pirate?: boolean }
   | { type: 'BuildWall'; player: PlayerId; vertex: VertexId }
   | { type: 'Improve'; player: PlayerId; track: Track }
   | {
@@ -362,7 +368,7 @@ export type GameEvent =
   | { type: 'KnightMoved'; player: PlayerId; from: VertexId; to: VertexId }
   /** A knight pushed off its vertex by a stronger one; its owner then places it again (a `place` decision) or loses it. */
   | { type: 'KnightDisplaced'; owner: PlayerId; from: VertexId; level: KnightLevel; active: boolean }
-  | { type: 'RobberChased'; player: PlayerId; vertex: VertexId }
+  | { type: 'RobberChased'; player: PlayerId; vertex: VertexId; piece?: 'robber' | 'pirate' }
   | { type: 'WallBuilt'; player: PlayerId; vertex: VertexId; paid: Res }
   | { type: 'Improved'; player: PlayerId; track: Track; level: number; paid: Res }
   | { type: 'MetropolisChanged'; track: Track; player: PlayerId; vertex: VertexId }

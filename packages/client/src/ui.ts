@@ -309,12 +309,12 @@ export function prompt(view: PlayerView, legal: LegalActions): { text: string; m
       const nm = name(pend.player);
       const text: Record<string, [string, string]> = {
         place: ['Set your knight down on one of the highlighted spots', `${nm} is placing a knight…`],
-        giveKnight: ['Deserter! Choose one of your knights to give up (click it)', `${nm} must give up a knight…`],
+        giveKnight: ['Treason! Choose one of your knights to remove (click it)', `${nm} must give up a knight…`],
         loseCity: ['The barbarians won: choose a city to fall back to a settlement (click it)', `${nm} is choosing a city to lose…`],
         progressPick: ['Choose a deck to take a progress card from', `${nm} is choosing a progress card…`],
         progressOverflow: ['You hold five progress cards: discard one', `${nm} must discard a progress card…`],
         giveCards: [pend.kind === 'giveCards' && pend.commodityOnly ? 'Commercial Harbor: give one commodity for the resource offered' : `Give ${pend.kind === 'giveCards' ? pend.count : 0} cards of your choice`, `${nm} is choosing cards to give…`],
-        spy: ['Spy: take one of their progress cards', `${nm} is looking at ${pend.kind === 'spy' ? name(pend.victim) : ''}'s progress cards…`],
+        spy: ['Espionage: take one of their progress cards', `${nm} is looking at ${pend.kind === 'spy' ? name(pend.victim) : ''}'s progress cards…`],
         metropolis: ['Choose the city that becomes the metropolis (click it)', `${nm} is choosing a metropolis…`],
         pick: [`Treasure! Choose ${pend.kind === 'pick' ? pend.count : 0} free resource${pend.kind === 'pick' && pend.count === 1 ? '' : 's'}`, `${nm} is choosing a prize…`],
       };
@@ -783,7 +783,7 @@ export function renderModal(s: AppState, a: Actions): HTMLElement | null {
       const opts = legal.commands.filter((c) => ['GiveCards', 'TakeProgress', 'PickProgressDeck', 'DiscardProgress'].includes(c.type));
       if (opts.length === 0) return null;
       const first = opts[0].type;
-      const title = ({ GiveCards: 'Choose the cards to give', TakeProgress: '🕵️ Spy: take a progress card', PickProgressDeck: 'Take a progress card: choose a deck', DiscardProgress: 'Discard a progress card' } as Record<string, string>)[first];
+      const title = ({ GiveCards: 'Choose the cards to give', TakeProgress: '🕵️ Espionage: take a progress card', PickProgressDeck: 'Take a progress card: choose a deck', DiscardProgress: 'Discard a progress card' } as Record<string, string>)[first];
       const label = (c: Command) => {
         if (c.type === 'GiveCards') return `Give ${bundleText(c.cards)}`;
         if (c.type === 'TakeProgress' || c.type === 'DiscardProgress') return `${PROGRESS_INFO[c.card].icon} ${PROGRESS_INFO[c.card].name}`;

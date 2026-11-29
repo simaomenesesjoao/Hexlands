@@ -152,12 +152,12 @@ describe('The Treasure Islands board', () => {
     expect(started.treasureSupply).toBeUndefined();
   });
 
-  it('plays to 15 points with three players, 14 with four, 16 and 17 with Cities & Knights; the host can still choose', () => {
+  it('plays to 15 points with three players, 14 with four, and 2 more (17 and 16) with Cities & Knights; the host can still choose', () => {
     const pts = (n: number, exps: SettingsPatch['expansions']) => {
       const g = expLobby({ ...SEA, expansions: exps }, n);
       return viewFor(g.state, 'p1').settings.victoryPoints;
     };
-    expect([pts(3, ['seafarers']), pts(4, ['seafarers']), pts(3, ['seafarers', 'citiesKnights']), pts(4, ['seafarers', 'citiesKnights'])]).toEqual([15, 14, 16, 17]);
+    expect([pts(3, ['seafarers']), pts(4, ['seafarers']), pts(3, ['seafarers', 'citiesKnights']), pts(4, ['seafarers', 'citiesKnights'])]).toEqual([15, 14, 17, 16]);
     const g = expLobby({ ...SEA, victoryPoints: 12 });
     expect(viewFor(g.state, 'p1').settings.victoryPoints).toBe(12);
   });
@@ -593,7 +593,9 @@ describe('Cities & Knights', () => {
       for (const p of s.players) p.hand.wood = 12;
     });
     run(g, { type: 'RollDice', player: id }, queue(face(3), face(4), ev(3)));
-    expect(g.state.turn!.step).toBe('main');
+    // players still discard down to their limit, but the robber stays asleep: play goes on to the main phase
+    expect(g.state.turn!.step).toBe('discard');
+    expect(g.state.turn!.afterDiscard).toBe('main');
     // once they have, a 7 makes players with too many cards discard
     const g2 = ready(CK);
     edit(g2, (s) => {
@@ -602,6 +604,7 @@ describe('Cities & Knights', () => {
     });
     run(g2, { type: 'RollDice', player: current(g2) }, queue(face(3), face(4), ev(3)));
     expect(g2.state.turn!.step).toBe('discard');
+    expect(g2.state.turn!.afterDiscard).toBeUndefined();
   });
 
   describe('barbarians', () => {
@@ -720,6 +723,11 @@ describe('Cities & Knights', () => {
       expect(expectReject(g, { type: 'ActivateKnight', player: id, vertex: spots[0] })).toMatch(/already/);
       run(g, { type: 'PromoteKnight', player: id, vertex: spots[0] });
       expect(g.state.knights[spots[0]]).toMatchObject({ level: 2, active: true });
+      // a knight is promoted once per turn
+      expect(expectReject(g, { type: 'PromoteKnight', player: id, vertex: spots[0] })).toMatch(/once per turn/);
+      edit(g, (s) => {
+        s.turn!.knightsPromoted = [];
+      });
       // mighty needs politics level 3
       expect(expectReject(g, { type: 'PromoteKnight', player: id, vertex: spots[0] })).toMatch(/politics/);
       edit(g, (s) => {
@@ -727,6 +735,9 @@ describe('Cities & Knights', () => {
       });
       run(g, { type: 'PromoteKnight', player: id, vertex: spots[0] });
       expect(g.state.knights[spots[0]].level).toBe(3);
+      edit(g, (s) => {
+        s.turn!.knightsPromoted = [];
+      });
       expect(expectReject(g, { type: 'PromoteKnight', player: id, vertex: spots[0] })).toMatch(/mighty/);
       resync(g);
     expect(() => checkInvariants(g.state)).not.toThrow();
@@ -1050,21 +1061,28 @@ describe('Cities & Knights: the rest of the printed rules', () => {
     expect(g.state.turn!.step).toBe('main');
   });
 
-  it('a fifth progress card must be discarded', () => {
+  it('a fifth progress card must be discarded by the end of your own turn', () => {
     const { g, id } = mainTurn();
     hold(g, id, 'crane', 'crane', 'smith', 'medicine');
     edit(g, (s) => {
-      s.players.find((p) => p.id === id)!.improvements.science = 5;
+      s.players.find((p) => p.id === id)!.improvements.science = 2;
       s.turn!.step = 'roll';
       s.turn!.rolled = false;
     });
     run(g, { type: 'RollDice', player: id }, queue(face(2), face(2), ev(5)));
+    // on your own turn the fifth card may be held until the end of the action phase
+    expect(g.state.turn!.step).toBe('main');
+    expect(g.state.players.find((p) => p.id === id)!.progress).toHaveLength(5);
+    run(g, { type: 'EndTurn', player: id });
     expect(g.state.turn!.step).toBe('choice');
+    expect(g.state.turn!.player).toBe(id);
     const mine = legalCommands(g.state, id).commands.filter((c) => c.type === 'DiscardProgress');
     expect(mine.length).toBeGreaterThan(0);
     run(g, mine[0]);
     expect(g.state.players.find((p) => p.id === id)!.progress).toHaveLength(4);
-    expect(['main', 'gold']).toContain(g.state.turn!.step); // level 5 science also has the aqueduct
+    expect(g.state.turn!.step).toBe('main');
+    run(g, { type: 'EndTurn', player: id });
+    expect(g.state.turn!.player).not.toBe(id);
   });
 
   it('Alchemist: you pick both dice before rolling', () => {
@@ -1138,14 +1156,14 @@ describe('Cities & Knights: the rest of the printed rules', () => {
     run(g, place);
     const placed = (place as { vertex: string }).vertex;
     expect(g.state.knights[placed]).toEqual({ owner: other, level: 2, active: true });
-    // deserter: the victim picks which knight goes; it comes back as an inactive knight of the same strength
+    // Treason: the victim picks which knight goes; you set down one of the same strength (or lower) and status
     run(g, { type: 'PlayProgress', player: id, card: 'deserter', victim: other });
     expect(g.state.turn!.pending![0]).toMatchObject({ kind: 'giveKnight', player: other, to: id });
     run(g, { type: 'GiveKnight', player: other, vertex: placed });
     expect(g.state.knights[placed]).toBeUndefined();
     const own = legalCommands(g.state, id).commands.find((c) => c.type === 'PlaceKnight') as Extract<Command, { type: 'PlaceKnight' }>;
     run(g, own);
-    expect(g.state.knights[own.vertex]).toEqual({ owner: id, level: 2, active: false });
+    expect(g.state.knights[own.vertex]).toEqual({ owner: id, level: 2, active: true }); // Treason keeps the status of the removed knight
     expect(g.state.turn!.step).toBe('main');
   });
 
@@ -1276,5 +1294,72 @@ describe('Cities & Knights: the rest of the printed rules', () => {
     const third = g.state.players.map((p) => p.id).find((x) => x !== id && x !== other);
     if (third) expect(redactEvent(moved, third)).toEqual({ type: 'ProgressMoved', from: other, to: id });
     expect(redactEvent(moved, id)).toEqual(moved);
+  });
+});
+
+describe('Cities & Knights: the 6th-edition rulebook', () => {
+  const mainTurn = () => {
+    const g = ready(CK);
+    toMain(g);
+    return { g, id: current(g), other: g.state.players.find((p) => p.id !== current(g))!.id };
+  };
+
+  it('is played to 13 points', () => {
+    expect(viewFor(ready(CK).state, 'p1').settings.vpToWin).toBe(13);
+  });
+
+  it('a knight activated this turn cannot act until the next turn', () => {
+    const g = ready(CK);
+    const id = current(g);
+    toMain(g);
+    give(g, id, { sheep: 10, ore: 10, wheat: 10 });
+    const t = topo(g.state);
+    const verts = new Set<string>();
+    for (const [e, o] of Object.entries(g.state.roads)) if (o === id) for (const v of t.edgeVertices[e]) verts.add(v);
+    const spot = [...verts].find((v) => !g.state.buildings[v])!;
+    run(g, { type: 'HireKnight', player: id, vertex: spot });
+    run(g, { type: 'ActivateKnight', player: id, vertex: spot });
+    expect(legalCommands(g.state, id).commands.some((c) => c.type === 'MoveKnight' && c.from === spot)).toBe(false);
+    const to = [...verts].find((v) => v !== spot && !g.state.buildings[v])!;
+    expect(expectReject(g, { type: 'MoveKnight', player: id, from: spot, to })).toMatch(/activated this turn/);
+  });
+
+  it('the improvement that wins a metropolis needs a city without one', () => {
+    const { g, id } = mainTurn();
+    edit(g, (s) => {
+      const p = s.players.find((q) => q.id === id)!;
+      p.improvements.trade = 3;
+      p.hand.cloth = 9;
+      // every one of my cities already carries a metropolis
+      const mine = Object.keys(s.buildings).filter((v) => s.buildings[v].owner === id && s.buildings[v].kind === 'city');
+      s.metropolis.politics = { player: id, vertex: mine[0] };
+      s.metropolis.science = { player: id, vertex: mine[1] ?? mine[0] };
+    });
+    const cities = Object.values(g.state.buildings).filter((b) => b.owner === id && b.kind === 'city').length;
+    if (cities <= 2) expect(expectReject(g, { type: 'Improve', player: id, track: 'trade' })).toMatch(/without a metropolis/);
+  });
+
+  it('Sabotage also hits players with as many points as you', () => {
+    const { g, id, other } = mainTurn();
+    edit(g, (s) => {
+      s.players.find((p) => p.id === id)!.progress.push({ card: 'saboteur', turn: 0 });
+      s.players.find((p) => p.id === other)!.hand.wood = 6;
+    });
+    const mine = viewFor(g.state, id).myPoints;
+    const theirs = viewFor(g.state, other).players.find((p) => p.id === other)!.points;
+    if (mine === theirs) {
+      run(g, { type: 'PlayProgress', player: id, card: 'saboteur' });
+      expect(g.state.turn!.discards[other]).toBe(3);
+    }
+  });
+
+  it('Taxation moves the robber only, never the pirate', () => {
+    const { g, id } = mainTurn();
+    edit(g, (s) => {
+      s.barbarians.attacks = 1;
+      s.players.find((p) => p.id === id)!.progress.push({ card: 'bishop', turn: 0 });
+    });
+    run(g, { type: 'PlayProgress', player: id, card: 'bishop' });
+    expect(legalCommands(g.state, id).commands.filter((c) => c.type === 'MoveRobber').every((c) => g.state.tiles.find((t) => t.id === (c as { hex: string }).hex)!.terrain !== 'sea')).toBe(true);
   });
 });

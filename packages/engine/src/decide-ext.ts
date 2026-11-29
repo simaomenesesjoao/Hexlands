@@ -83,6 +83,8 @@ function addPending(w: Work, list: Pending[], roll?: number) {
 
 /** Called whenever a decision was made or a command might have cleared the queue: carries play on to wherever it was heading. */
 export function finishPending(w: Work, ctx: Ctx) {
+  // a pick from the progress decks that finds every deck empty has nothing left to decide
+  while (w.state.turn?.pending?.[0]?.kind === 'progressPick' && TRACKS.every((tr) => w.state.progressDecks[tr].length === 0)) w.emit({ type: 'PendingResolved' });
   const t = w.state.turn;
   if (!t || t.step !== 'choice' || (t.pending && t.pending.length > 0)) return;
   if (t.rollPending !== undefined) {
@@ -183,7 +185,10 @@ export function resolveEvent(w: Work, ctx: Ctx, ev: EventDie, red: number, queue
     else barbarianAttack(w, ctx, queue);
     return;
   }
-  for (const p of w.state.players) {
+  // cards are drawn in turn order, starting with the player whose turn it is
+  const players = w.state.players;
+  const from = Math.max(0, players.findIndex((p) => p.id === w.state.turn?.player));
+  for (const p of [...players.slice(from), ...players.slice(0, from)]) {
     // a track's window shows the red-die faces 1..level+1 (nothing before the first improvement)
     const level = improvementLevel(p, ev);
     if (level >= 1 && red <= level + 1) drawProgress(w, p.id, ev, queue);
@@ -194,11 +199,23 @@ function drawProgress(w: Work, id: PlayerId, track: Track, queue: Pending[]) {
   const deck = w.state.progressDecks[track];
   if (deck.length === 0) return;
   w.emit({ type: 'ProgressDrawn', player: id, track, card: deck[0] });
-  // a fifth card must be discarded (or you could have played one: only on your turn, so here it is a discard)
-  if (player(w.state, id)!.progress.length > PROGRESS_HAND_LIMIT) queue.push({ kind: 'progressOverflow', player: id });
+  // a fifth card must be discarded at once, except on your own turn: then you have until the end of your action phase
+  if (id !== w.state.turn?.player && player(w.state, id)!.progress.length > PROGRESS_HAND_LIMIT) queue.push({ kind: 'progressOverflow', player: id });
 }
 
 export const metropolisVertices = (s: GameState) => new Set(TRACKS.map((t) => s.metropolis[t]?.vertex));
+/** Reaching level 4 first (or level 5 before the holder) wins a metropolis, which needs one of your cities without a metropolis. */
+export const metropolisBlocked = (s: GameState, id: PlayerId, track: Track, level: number) => {
+  const holder = s.metropolis[track];
+  const wins = level >= METROPOLIS_LEVEL && (!holder || (holder.player !== id && level > improvementLevel(player(s, holder.player)!, track)));
+  return wins && losableCities(s, id).length === 0;
+};
+/** The strongest knight (up to the pending level when `orLower`) the placer still has in their supply; 0 if none. */
+export const placeLevel = (s: GameState, pend: { player: PlayerId; level: KnightLevel; orLower?: boolean }): 0 | KnightLevel => {
+  if (!pend.orLower) return pend.level;
+  for (let l = pend.level; l >= 1; l--) if (knightCount(s, pend.player, l as KnightLevel) < KNIGHTS_PER_LEVEL) return l as KnightLevel;
+  return 0;
+};
 export const losableCities = (s: GameState, id: PlayerId) => {
   const safe = metropolisVertices(s);
   return Object.keys(s.buildings)
@@ -218,7 +235,10 @@ function barbarianAttack(w: Work, ctx: Ctx, queue: Pending[]) {
   const losers: PlayerId[] = [];
   if (won) {
     const top = Math.max(0, ...Object.values(contribution));
-    const leaders = top > 0 ? s.players.filter((p) => contribution[p.id] === top).map((p) => p.id) : [];
+    // tied players draw in turn order, starting with the player whose turn it is
+    const from = Math.max(0, s.players.findIndex((p) => p.id === s.turn?.player));
+    const inOrder = [...s.players.slice(from), ...s.players.slice(0, from)];
+    const leaders = top > 0 ? inOrder.filter((p) => contribution[p.id] === top).map((p) => p.id) : [];
     if (leaders.length === 1) defenders.push(leaders[0]);
     else ties.push(...leaders);
   } else {
@@ -336,6 +356,7 @@ export function handleExt(w: Work, cmd: Command, ctx: Ctx): boolean {
       const k = knightsOf(s)[cmd.vertex];
       if (!k || k.owner !== cmd.player) fail('that is not your knight');
       if (k!.level >= 3) fail('that knight is already mighty');
+      if (s.turn!.knightsPromoted?.includes(cmd.vertex)) fail('a knight can be promoted only once per turn');
       const target = levelOf(k!.level + 1);
       if (knightCount(s, cmd.player, target) >= KNIGHTS_PER_LEVEL) fail(`you have no ${target === 2 ? 'strong' : 'mighty'} knights left`);
       if (target === 3 && improvementLevel(p, 'politics') < MIGHTY_KNIGHT_POLITICS) fail('mighty knights need politics level 3');
@@ -351,6 +372,7 @@ export function handleExt(w: Work, cmd: Command, ctx: Ctx): boolean {
       if (!k || k.owner !== cmd.player) fail('that is not your knight');
       if (!k!.active) fail('only an active knight can move');
       if (s.turn!.knightsUsed?.includes(cmd.from)) fail('that knight already acted this turn');
+      if (s.turn!.knightsFresh?.includes(cmd.from)) fail('a knight activated this turn cannot act until your next turn');
       const reach = knightReach(s, cmd.player, cmd.from);
       const displacing = reach.displace.includes(cmd.to);
       if (!displacing && !reach.free.includes(cmd.to)) fail('the knight cannot get there');
@@ -367,10 +389,13 @@ export function handleExt(w: Work, cmd: Command, ctx: Ctx): boolean {
       if (!k || k.owner !== cmd.player) fail('that is not your knight');
       if (!k!.active) fail('only an active knight can chase the robber');
       if (s.turn!.knightsUsed?.includes(cmd.vertex)) fail('that knight already acted this turn');
+      if (s.turn!.knightsFresh?.includes(cmd.vertex)) fail('a knight activated this turn cannot act until your next turn');
       if (s.barbarians.attacks === 0) fail('the robber sleeps until the barbarians have attacked');
-      if (!s.robber || !(topo(s).hexVertices[s.robber] ?? []).includes(cmd.vertex)) fail('the knight must stand next to the robber');
+      const piece = cmd.pirate ? 'pirate' : 'robber';
+      const at = piece === 'pirate' ? s.pirate : s.robber;
+      if (!at || !(topo(s).hexVertices[at] ?? []).includes(cmd.vertex)) fail(`the knight must stand next to the ${piece}`);
       cancelTrade(w);
-      w.emit({ type: 'RobberChased', player: cmd.player, vertex: cmd.vertex });
+      w.emit({ type: 'RobberChased', player: cmd.player, vertex: cmd.vertex, piece });
       w.emit({ type: 'StepChanged', step: 'robber' });
       return true;
     }
@@ -396,6 +421,7 @@ export function handleExt(w: Work, cmd: Command, ctx: Ctx): boolean {
       if (level > IMPROVE_MAX) fail('that track is complete');
       const cost = improveCost(s, p, cmd.track);
       if (!canAfford(p.hand, cost)) fail('not enough commodities');
+      if (metropolisBlocked(s, cmd.player, cmd.track, level)) fail('you need a city without a metropolis to build this level');
       w.emit({ type: 'Improved', player: cmd.player, track: cmd.track, level, paid: cost });
       // the first to level 4 may turn a city into the metropolis; level 5 before the holder takes it over
       const holder = w.state.metropolis[cmd.track];
@@ -413,7 +439,10 @@ export function handleExt(w: Work, cmd: Command, ctx: Ctx): boolean {
     case 'PlaceKnight': {
       const pend = takePending(s, cmd.player, 'place');
       if (!placeSpots(s, pend.player).includes(cmd.vertex)) fail('the knight cannot stand there');
-      w.emit({ type: 'KnightPlaced', player: cmd.player, vertex: cmd.vertex, level: pend.level, active: pend.active });
+      const level = levelOf(cmd.level ?? placeLevel(s, pend));
+      if (level !== pend.level && !(pend.orLower && level < pend.level)) fail('that strength is not allowed here');
+      if (knightCount(s, cmd.player, level) >= KNIGHTS_PER_LEVEL && !(level === pend.level && !pend.orLower)) fail('you have no knight of that strength left');
+      w.emit({ type: 'KnightPlaced', player: cmd.player, vertex: cmd.vertex, level, active: pend.active });
       resolve(w, ctx);
       return true;
     }
@@ -424,7 +453,9 @@ export function handleExt(w: Work, cmd: Command, ctx: Ctx): boolean {
       w.emit({ type: 'KnightRemoved', owner: cmd.player, vertex: cmd.vertex });
       w.emit({ type: 'PendingResolved' });
       // the Deserter's player may put a knight of that strength (from their own supply, if they have one left) on a free spot of their network; it arrives inactive
-      if (knightCount(w.state, pend.to, k!.level) < KNIGHTS_PER_LEVEL && placeSpots(w.state, pend.to).length > 0) addPending(w, [{ kind: 'place', player: pend.to, level: k!.level, active: false }]);
+      // Treason: the other player sets down a knight of the same strength or lower, with the same status, even if they could not yet afford that level
+      const pl = { kind: 'place', player: pend.to, level: k!.level, active: k!.active, orLower: true } as const;
+      if (placeLevel(w.state, pl) > 0 && placeSpots(w.state, pend.to).length > 0) addPending(w, [pl]);
       finishPending(w, ctx);
       return true;
     }
@@ -475,7 +506,7 @@ export function handleExt(w: Work, cmd: Command, ctx: Ctx): boolean {
       if (!player(s, pend.victim)!.progress.some((c) => c.card === cmd.card)) fail('they do not hold that card');
       w.emit({ type: 'ProgressMoved', from: pend.victim, to: cmd.player, card: cmd.card });
       w.emit({ type: 'PendingResolved' });
-      if (player(w.state, cmd.player)!.progress.length > PROGRESS_HAND_LIMIT) addPending(w, [{ kind: 'progressOverflow', player: cmd.player }]);
+      if (cmd.player !== w.state.turn?.player && player(w.state, cmd.player)!.progress.length > PROGRESS_HAND_LIMIT) addPending(w, [{ kind: 'progressOverflow', player: cmd.player }]);
       finishPending(w, ctx);
       return true;
     }
@@ -532,7 +563,10 @@ function playProgress(w: Work, cmd: Extract<Command, { type: 'PlayProgress' }>, 
   if (!p.progress.some((c) => c.card === cmd.card)) fail('you do not hold that progress card');
   const others = s.players.filter((o) => o.id !== cmd.player);
   const myVp = publicVictoryPoints(s, cmd.player);
-  const played = (extra: { resource?: Card; roads?: number; dice?: [number, number] } = {}) => w.emit({ type: 'ProgressPlayed', player: cmd.player, card: cmd.card, ...extra });
+  const played = (extra: { resource?: Card; roads?: number; dice?: [number, number] } = {}) => {
+    cancelTrade(w); // an open trade offer cannot outlive a card that changes the situation (or moves play out of the main phase)
+    w.emit({ type: 'ProgressPlayed', player: cmd.player, card: cmd.card, ...extra });
+  };
   const gain = (reason: 'irrigation' | 'mining', terrain: string, give: Resource) => {
     const n = Math.min(2 * adjacentHexes(s, cmd.player, terrain), s.bank[give]);
     cancelTrade(w);
@@ -591,9 +625,9 @@ function playProgress(w: Work, cmd: Extract<Command, { type: 'PlayProgress' }>, 
       const pending: Record<PlayerId, number> = {};
       for (const o of others) {
         const n = Math.floor(total(o.hand) / 2);
-        if (n > 0 && publicVictoryPoints(s, o.id) > myVp) pending[o.id] = n;
+        if (n > 0 && publicVictoryPoints(s, o.id) >= myVp) pending[o.id] = n;
       }
-      if (Object.keys(pending).length === 0) fail('nobody ahead of you has cards to lose');
+      if (Object.keys(pending).length === 0) fail('nobody level with or ahead of you has cards to lose');
       cancelTrade(w);
       played();
       w.emit({ type: 'DiscardRequired', pending, then: 'main' });
@@ -659,6 +693,7 @@ function playProgress(w: Work, cmd: Extract<Command, { type: 'PlayProgress' }>, 
     case 'merchant': {
       const hex = tileOf(s, cmd.hexes?.[0] ?? '');
       if (!hex || hex.hidden || hex.terrain === 'sea') fail('choose a land hex');
+      if (hex!.terrain === 'gold') fail('the merchant cannot stand on a gold field');
       const mine = topo(s).hexVertices[hex!.id].some((v) => s.buildings[v]?.owner === cmd.player);
       if (!mine) fail('you need a settlement or city on that hex');
       cancelTrade(w);

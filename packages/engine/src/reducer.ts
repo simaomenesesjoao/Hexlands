@@ -169,7 +169,10 @@ export function applyEvent(state: GameState, e: GameEvent): GameState {
         if (s.turn) {
           s.turn.step = e.step;
           s.turn.rollPending = undefined;
-          if (e.step === 'main' || e.step === 'roll') s.turn.bishop = false;
+          if (e.step === 'main' || e.step === 'roll') {
+            s.turn.bishop = false;
+            s.turn.chase = undefined;
+          }
           if (e.step !== 'roadBuilding') s.turn.freeKind = undefined;
         }
         break;
@@ -378,6 +381,7 @@ export function applyEvent(state: GameState, e: GameEvent): GameState {
       }
       case 'KnightActivated': {
         if (s.knights[e.vertex]) s.knights[e.vertex].active = true;
+        if (s.turn) (s.turn.knightsFresh ??= []).push(e.vertex);
         pay(s, e.player, e.paid);
         break;
       }
@@ -385,6 +389,7 @@ export function applyEvent(state: GameState, e: GameEvent): GameState {
         const k = s.knights[e.vertex];
         if (k && k.level < 3) k.level = (k.level + 1) as 2 | 3;
         if (total(e.paid) === 0 && s.turn?.freePromotions) s.turn.freePromotions -= 1;
+        if (s.turn) (s.turn.knightsPromoted ??= []).push(e.vertex);
         pay(s, e.player, e.paid);
         break;
       }
@@ -394,7 +399,11 @@ export function applyEvent(state: GameState, e: GameEvent): GameState {
           delete s.knights[e.from];
           s.knights[e.to] = { ...k, active: false };
         }
-        if (s.turn) (s.turn.knightsUsed ??= []).push(e.to);
+        if (s.turn) {
+          (s.turn.knightsUsed ??= []).push(e.to);
+          // a knight keeps its "promoted this turn" mark when it moves
+          if (s.turn.knightsPromoted?.includes(e.from)) s.turn.knightsPromoted.push(e.to);
+        }
         break;
       }
       case 'KnightDisplaced':
@@ -402,7 +411,10 @@ export function applyEvent(state: GameState, e: GameEvent): GameState {
         break;
       case 'RobberChased':
         if (s.knights[e.vertex]) s.knights[e.vertex].active = false;
-        if (s.turn) (s.turn.knightsUsed ??= []).push(e.vertex);
+        if (s.turn) {
+          (s.turn.knightsUsed ??= []).push(e.vertex);
+          s.turn.chase = e.piece ?? 'robber';
+        }
         break;
       case 'WallBuilt': {
         const p = P(e.player);
@@ -464,7 +476,13 @@ export function applyEvent(state: GameState, e: GameEvent): GameState {
         }
         if (e.card === 'alchemist') t.fixedDice = e.dice;
         if (e.card === 'engineer') t.freeWall = true;
-        if (e.card === 'warlord') for (const k of Object.values(s.knights)) if (k.owner === e.player) k.active = true;
+        if (e.card === 'warlord') {
+          for (const [v, k] of Object.entries(s.knights)) {
+            if (k.owner !== e.player || k.active) continue;
+            k.active = true;
+            (t.knightsFresh ??= []).push(v);
+          }
+        }
         break;
       }
       case 'DevCardBought': {

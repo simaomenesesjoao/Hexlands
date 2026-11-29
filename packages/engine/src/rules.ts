@@ -34,11 +34,14 @@ export const KNOWN_RULES: RuleInfo[] = [
 export function victoryPointsOf(s: GameState): number {
   if (s.settings.victoryPoints !== undefined) return s.settings.victoryPoints;
   const spec = MAPS.find((m) => m.id === (s.settings.map ?? 'classic'));
-  return spec?.victoryPoints?.(Math.max(s.players.length, 3) >= 4 ? 4 : 3, citiesKnights(s)) ?? DEFAULT_VICTORY_POINTS;
+  const fromMap = spec?.victoryPoints?.(Math.max(s.players.length, 3) >= 4 ? 4 : 3, citiesKnights(s));
+  // Cities & Knights is played to 13 points (the Seafarers scenarios add 2 to their own target)
+  return fromMap ?? (citiesKnights(s) ? CITIES_KNIGHTS_VICTORY_POINTS : DEFAULT_VICTORY_POINTS);
 }
 export const hasRule = (s: GameState, id: string) => s.rules.includes(id);
 export const DEFAULT_DISCARD_LIMIT = 7;
 export const DEFAULT_VICTORY_POINTS = 10;
+export const CITIES_KNIGHTS_VICTORY_POINTS = 13;
 export const DISCARD_LIMIT_RANGE = [4, 20] as const;
 export const VICTORY_POINTS_RANGE = [5, 20] as const;
 export const DEFAULT_TURN_SECONDS = 60;
@@ -318,7 +321,17 @@ export function shipMoveError(s: GameState, id: PlayerId, from: EdgeId, to: Edge
   if (turn?.shipsBuilt?.includes(from)) return 'a ship built this turn cannot move yet';
   if (s.pirate && (topo(s).edgeHexes[from] ?? []).includes(s.pirate)) return 'the pirate blocks that ship';
   if (!shipIsOpen(s, id, from)) return 'only a ship with an open end can move';
-  return shipError(s, id, to, from);
+  const err = shipError(s, id, to, from);
+  if (err) return err;
+  // Cities & Knights: a knight must stay connected to a route of its owner's colour
+  if (citiesKnights(s)) {
+    const t = topo(s);
+    const touched = new Set<VertexId>();
+    const mine = [...Object.keys(s.roads).filter((e) => s.roads[e] === id), ...Object.keys(shipsOf(s)).filter((e) => shipsOf(s)[e] === id && e !== from), to];
+    for (const e of mine) for (const v of t.edgeVertices[e]) touched.add(v);
+    if (knightsOfPlayer(s, id).some(([v]) => !touched.has(v))) return 'a knight would lose its connection to your roads and ships';
+  }
+  return null;
 }
 export const movableShips = (s: GameState, id: PlayerId) =>
   Object.keys(shipsOf(s)).filter((e) => shipsOf(s)[e] === id && shipIsOpen(s, id, e));
