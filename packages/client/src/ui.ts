@@ -365,6 +365,7 @@ export function renderGame(s: AppState, a: Actions): HTMLElement {
   boardWrap.append(dice);
   const selectBar = pickBar(s, view, legal, a);
   if (selectBar) boardWrap.append(selectBar);
+  if (ck) boardWrap.append(barbarianHud(view));
   const turnClock = clock(s, view);
   if (turnClock) boardWrap.append(turnClock);
   s.fx.notices.forEach((n, i) => {
@@ -462,20 +463,23 @@ export function renderGame(s: AppState, a: Actions): HTMLElement {
         h('div', { class: 'i' }, RES_ICON[r]), h('div', { class: 'n' }, String(view.myHand[r])),
         age !== null && h('span', { class: 'gain' }, `+${g.reduce((n, x) => n + x.n, 0)}`));
     })),
-    view.myDev.length > 0 && h('div', { class: `dev${fxAge(s.fx.dev, 900) === null ? '' : ' fx-dev'}`, style: fxAge(s.fx.dev, 900) === null ? undefined : { '--fx-d': `-${fxAge(s.fx.dev, 900)}ms` } }, devCards(view, legal, a)),
   );
 
+  const devPanel = ck ? null : h('div', { class: 'panel', id: 'dev-cards' },
+    h('h3', {}, 'Development cards'),
+    view.myDev.length > 0 ? h('div', { class: `dev${fxAge(s.fx.dev, 900) === null ? '' : ' fx-dev'}`, style: fxAge(s.fx.dev, 900) === null ? undefined : { '--fx-d': `-${fxAge(s.fx.dev, 900)}ms` } }, devCards(view, legal, a)) : h('div', { class: 'muted', style: { fontSize: '12px' } }, 'None yet'));
   const actions = h('div', { class: 'panel', id: 'actions' }, actionButtons(view, legal, a));
   const logPanel = h('div', { class: 'panel' }, h('h3', {}, 'Log'), logView(s), chatBox(s, a));
 
   // Cards of each type that players hold in total (the bank starts with 19 of each, so it is public) and what the bank has left.
   const inPlay = h('div', { class: 'panel', id: 'resources-in-play' },
-    cardOrder(ck).map((r) => {
+    h('h3', {}, 'Bank resources'),
+    h('div', { class: `hand${ck ? ' wide' : ''}` }, cardOrder(ck).map((r) => {
       const bank = view.bank[r];
       const held = Math.max(0, BANK_SIZE(r) - bank);
-      return h('div', { class: 'rip', 'data-res': r, title: `${RES_NAME[r]}: ${held} in players' hands, ${bank} left in the bank` },
-        h('span', { class: 'i' }, RES_ICON[r]), h('b', { class: 'left' }, String(bank)));
-    }),
+      return h('div', { class: `res rip${bank ? '' : ' zero'}`, 'data-res': r, title: `${RES_NAME[r]}: ${held} in players' hands, ${bank} left in the bank` },
+        h('div', { class: 'i' }, RES_ICON[r]), h('div', { class: 'n left' }, String(bank)));
+    })),
   );
 
   return h('div', { class: 'game-root' },
@@ -483,7 +487,7 @@ export function renderGame(s: AppState, a: Actions): HTMLElement {
     s.notice && h('div', { class: `notice toast ${s.notice.kind}`, id: 'toast' }, s.notice.text),
     h('div', { class: 'game' },
       players,
-      h('div', { class: 'main' }, boardWrap, h('div', { class: 'bottom' }, hand, actions)),
+      h('div', { class: 'main' }, boardWrap, h('div', { class: `bottom${devPanel ? ' with-dev' : ''}` }, hand, devPanel, actions)),
       h('div', { class: 'side' }, logPanel, inPlay, ck && ckPanel(view, legal, a), turnbar),
     ),
   );
@@ -527,14 +531,20 @@ function pickBar(s: AppState, view: PlayerView, legal: LegalActions, a: Actions)
   );
 }
 
+/** The barbarians' approach, kept in view at the top left of the board. */
+function barbarianHud(view: PlayerView): HTMLElement {
+  const b = view.barbarians;
+  const danger = b.defence < b.cities;
+  const close = b.pos >= b.steps - 2;
+  return h('div', { class: `barb barb-hud${danger ? ' danger' : ''}${close ? ' close' : ''}`, id: 'barbarians', title: `The barbarians sail closer each time the event die shows a ship. At ${b.steps} they attack with strength ${b.cities} (one per city). Active knights defend: ${b.defence} now.` },
+    h('div', { class: 'barb-title' }, '⛵ Barbarians', h('span', { class: 'barb-count' }, `${b.pos}/${b.steps}`)),
+    h('div', { class: 'barb-track' }, Array.from({ length: b.steps }, (_, i) => h('span', { class: `step${i < b.pos ? ' on' : ''}${i === b.pos - 1 ? ' now' : ''}` }, i === b.pos - 1 ? '⛵' : String(i + 1)))),
+    h('div', { class: `barb-line${danger ? ' danger' : ''}` }, `attack ${b.cities} vs. knights ${b.defence}`, b.attacks === 0 && ' · robber asleep'));
+}
+
 /** Cities & Knights panel: barbarians, city improvements, progress cards. */
 function ckPanel(view: PlayerView, legal: LegalActions, a: Actions): HTMLElement {
-  const b = view.barbarians;
   const me = view.players.find((p) => p.id === view.me);
-  const danger = b.defence < b.cities;
-  const track = h('div', { class: 'barb', id: 'barbarians', title: `The barbarians sail closer each time the event die shows a ship. At ${b.steps} they attack with strength ${b.cities} (one per city). Active knights defend: ${b.defence} now.` },
-    h('div', { class: 'barb-track' }, Array.from({ length: b.steps }, (_, i) => h('span', { class: `step${i < b.pos ? ' on' : ''}${i === b.pos - 1 ? ' now' : ''}` }, i === b.pos - 1 ? '⛵' : String(i + 1)))),
-    h('div', { class: `barb-line${danger ? ' danger' : ''}` }, `Barbarians ${b.pos}/${b.steps} · attack ${b.cities} vs. knights ${b.defence}`, b.attacks === 0 && ' · robber asleep'));
   const improve = TRACKS.map((t) => {
     const info = TRACK_INFO[t];
     const level = me?.improvements[t] ?? 0;
@@ -573,7 +583,6 @@ function ckPanel(view: PlayerView, legal: LegalActions, a: Actions): HTMLElement
       style: { borderColor: TRACK_INFO[info.track].color }, onClick: click }, info.icon, n > 1 && h('sup', {}, String(n)));
   });
   return h('div', { class: 'panel', id: 'ck-panel' },
-    track,
     h('div', { class: 'imps' }, improve),
     h('div', { class: 'progress-row' }, cards.length ? cards : h('span', { class: 'muted', style: { fontSize: '12px' } }, 'No progress cards. Improve a track, then watch for its gate on the event die.')),
   );

@@ -1,6 +1,7 @@
 import { topologyFor } from './geometry.ts';
 import { CARDS, RESOURCES, type Command, type LegalActions, type PlayerId, type Res, type Resource } from './types.ts';
 import { pick, type Rng } from './rng.ts';
+import { makePlanner } from './planner.ts';
 import type { PlayerView } from './views.ts';
 
 /**
@@ -238,6 +239,7 @@ export const greedyStrategy: Strategy = {
 export const STRATEGIES: Record<string, Strategy> = {
   random: randomStrategy,
   greedy: greedyStrategy,
+  planner: makePlanner(greedyStrategy),
 };
 
 /** Choose a command for a seat; falls back to a random legal command if the strategy has no idea. */
