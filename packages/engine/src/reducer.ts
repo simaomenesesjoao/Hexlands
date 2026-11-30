@@ -177,6 +177,12 @@ export function applyEvent(state: GameState, e: GameEvent): GameState {
         }
         break;
       case 'DiceRolled':
+        if (s.rules.includes('balanced-dice')) {
+          const bag = s.diceBag && s.diceBag.length > 0 ? s.diceBag.slice() : Array.from({ length: 36 }, (_, i) => i);
+          const i = bag.indexOf((e.d1 - 1) * 6 + (e.d2 - 1));
+          if (i >= 0) bag.splice(i, 1); // an Alchemist roll that is not in the bag leaves it alone
+          s.diceBag = bag.length > 0 ? bag : Array.from({ length: 36 }, (_, i) => i);
+        }
         if (s.turn) {
           s.turn.rolled = true;
           if (e.event) s.turn.event = e.event;

@@ -251,6 +251,7 @@ export const STRATEGIES: Record<string, Strategy> = {
   random: randomStrategy,
   greedy: greedyStrategy,
   planner: makePlanner(greedyStrategy),
+  careful: makePlanner(greedyStrategy, true),
 };
 
 /** Choose a command for a seat; falls back to a random legal command if the strategy has no idea. */

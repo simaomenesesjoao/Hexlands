@@ -28,6 +28,7 @@ export interface RuleInfo {
 /** Experimental rules that can be toggled by the host, including mid-game. */
 export const KNOWN_RULES: RuleInfo[] = [
   { id: 'short-game', description: 'First to 8 victory points wins instead of 10.', lobby: false },
+  { id: 'balanced-dice', description: 'Balanced dice: every 36 rolls each of the 36 dice outcomes comes up exactly once (in random order), so no number stays cold or hot for long.' },
 ];
 
 /** The lobby's points target; unless the host set one, a map may bring its own (the Treasure Islands: 15 or 14, 16 or 17 with Cities & Knights). */

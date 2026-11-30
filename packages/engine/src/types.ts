@@ -230,6 +230,8 @@ export interface GameState {
   treasureSupply: TreasureKind[];
   metropolis: Record<Track, { player: PlayerId; vertex: VertexId } | null>;
   progressDecks: Record<Track, ProgressCard[]>;
+  /** Balanced dice rule: the dice outcomes (0-35, d1*6+d2) not yet rolled in the current round of 36. */
+  diceBag?: number[];
 }
 
 // ---------------------------------------------------------------- commands

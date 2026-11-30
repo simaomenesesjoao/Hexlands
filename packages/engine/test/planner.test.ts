@@ -30,3 +30,16 @@ describe('the planning bot', () => {
     });
   }
 });
+
+describe('careful bot', () => {
+  it('is registered and finishes games against greedy bots with invariants and an identical replay', () => {
+    expect(STRATEGIES.careful).toBeDefined();
+    for (let seed = 1; seed <= 6; seed++) {
+      const strategies = ['careful', 'greedy', 'careful', 'greedy'];
+      const res = runGame({ seed: 900 + seed, strategies, rules: seed % 2 ? ['balanced-dice'] : [], maxSteps: 40000, onStep: (s) => checkInvariants(s) });
+      checkReplay(res.events, res.state);
+      expect(res.stuck, `seed ${seed}`).toBe(false);
+      expect(res.finished, `seed ${seed}`).toBe(true);
+    }
+  }, 60_000);
+});

@@ -5,6 +5,7 @@ import { COST, canAfford, compact, isValidBundle, total } from './resources.ts';
 import { pick, shuffle, type Rng } from './rng.ts';
 import {
   KNOWN_RULES,
+  hasRule,
   bankRatio,
   citiesKnights,
   cityError,
@@ -324,8 +325,19 @@ function handle(w: Work, cmd: Command, ctx: Ctx) {
     case 'RollDice': {
       requireTurn(s, cmd.player, 'roll');
       const fixed = s.turn!.fixedDice; // the Alchemist
-      const d1 = fixed ? fixed[0] : 1 + Math.floor(ctx.rng() * 6);
-      const d2 = fixed ? fixed[1] : 1 + Math.floor(ctx.rng() * 6);
+      let d1: number;
+      let d2: number;
+      if (fixed) [d1, d2] = fixed;
+      else if (hasRule(s, 'balanced-dice')) {
+        // draw from what is left of the round of 36 (the reducer takes it out of the bag)
+        const bag = s.diceBag && s.diceBag.length > 0 ? s.diceBag : Array.from({ length: 36 }, (_, i) => i);
+        const drawn = bag[Math.floor(ctx.rng() * bag.length)];
+        d1 = 1 + Math.floor(drawn / 6);
+        d2 = 1 + (drawn % 6);
+      } else {
+        d1 = 1 + Math.floor(ctx.rng() * 6);
+        d2 = 1 + Math.floor(ctx.rng() * 6);
+      }
       const ck = citiesKnights(s);
       const event: EventDie | undefined = ck ? (['ship', 'ship', 'ship', 'trade', 'politics', 'science'] as const)[Math.floor(ctx.rng() * 6)] : undefined;
       w.emit({ type: 'DiceRolled', player: cmd.player, d1, d2, ...(event ? { event } : {}) });
