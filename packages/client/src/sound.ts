@@ -2,7 +2,7 @@
 const KEY = 'hexlands.sound';
 let ctx: AudioContext | null = null;
 /** How many times each sound actually played (for tests and debugging). */
-export const played = { bell: 0, dice: 0, trade: 0, award: 0 };
+export const played = { bell: 0, dice: 0, trade: 0, award: 0, yourTurn: 0 };
 (window as unknown as { __sounds: typeof played }).__sounds = played;
 
 export function soundOn(): boolean {
@@ -128,4 +128,27 @@ export function playFanfare(): void {
       osc.stop(at + len + 0.05);
     }
   });
+}
+
+/** Two bright notes, higher than the turn bell: it is your turn now. */
+export function playYourTurn(): void {
+  if (!soundOn() || !ctx || ctx.state !== 'running') return;
+  played.yourTurn++;
+  const c = ctx;
+  const t0 = c.currentTime;
+  for (const [i, freq] of [659.25, 987.77].entries()) {
+    const at = t0 + i * 0.16;
+    for (const [ratio, level] of [[1, 0.1], [2, 0.025]] as const) {
+      const osc = c.createOscillator();
+      const g = c.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq * ratio;
+      g.gain.setValueAtTime(0.0001, at);
+      g.gain.exponentialRampToValueAtTime(level, at + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, at + 0.9);
+      osc.connect(g).connect(c.destination);
+      osc.start(at);
+      osc.stop(at + 1);
+    }
+  }
 }

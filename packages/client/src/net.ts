@@ -3,6 +3,7 @@ import { PROTOCOL_VERSION, type Command, type ServerMessage } from '@hexlands/en
 export type Update = Extract<ServerMessage, { t: 'update' }>;
 export type Welcome = Extract<ServerMessage, { t: 'welcome' }>;
 export type Notice = Extract<ServerMessage, { t: 'notice' }>;
+export type Rematch = Extract<ServerMessage, { t: 'rematch' }>;
 
 export interface Session {
   room: string;
@@ -37,6 +38,7 @@ export interface NetEvents {
   onConnection(state: 'connecting' | 'open' | 'closed'): void;
   onReply(id: number, ok: boolean, error?: string, data?: unknown): void;
   onLeft(): void;
+  onRematch(r: Rematch): void;
 }
 
 /** WebSocket connection with automatic reconnection to the same seat. */
@@ -48,6 +50,8 @@ export class Net {
   private timer: number | undefined;
   private nextId = 1;
   private stopped = false;
+  /** A planned restart: retry every second instead of backing off. */
+  private quick = 0;
 
   constructor(private ev: NetEvents) {}
 
@@ -86,6 +90,7 @@ export class Net {
     this.ws = ws;
     ws.onopen = () => {
       this.retry = 0;
+      this.quick = 0;
       this.ev.onConnection('open');
       if (this.session) ws.send(JSON.stringify({ t: 'hello', protocol: PROTOCOL_VERSION, token: this.session.token, room: this.session.room }));
       else if (this.intro) ws.send(JSON.stringify({ t: 'hello', protocol: PROTOCOL_VERSION, ...this.intro }));
@@ -103,7 +108,14 @@ export class Net {
           this.ev.onUpdate(msg);
           break;
         case 'notice':
+          if (msg.kind === 'restart') {
+            this.quick = 30;
+            this.retry = 0;
+          }
           this.ev.onNotice(msg);
+          break;
+        case 'rematch':
+          this.ev.onRematch(msg);
           break;
         case 'ack':
           if (msg.id !== undefined) this.ev.onReply(msg.id, true);
@@ -127,7 +139,7 @@ export class Net {
       if (this.ws !== ws) return;
       this.ev.onConnection('closed');
       if (this.stopped || (!this.session && !this.intro)) return;
-      const delay = Math.min(5000, 500 * 2 ** this.retry++);
+      const delay = this.quick-- > 0 ? 1000 : Math.min(5000, 500 * 2 ** this.retry++);
       this.timer = window.setTimeout(() => this.open(), delay);
     };
   }
@@ -142,6 +154,9 @@ export class Net {
   command(command: Record<string, unknown> | Command): number {
     const { player: _player, ...wire } = command as Record<string, unknown>;
     return this.send({ t: 'command', command: wire });
+  }
+  rematch(): void {
+    this.send({ t: 'rematch' });
   }
   addBot(strategy: string): void {
     this.send({ t: 'addBot', strategy });

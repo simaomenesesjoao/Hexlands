@@ -225,3 +225,15 @@ export function describeEvent(e: GameEvent, name: (id: string) => string): strin
       return null;
   }
 }
+
+/** The built-in bots, easiest first, as the lobby offers them. */
+export const BOT_INFO: Record<string, { label: string; help: string }> = {
+  random: { label: 'Beginner', help: 'Makes random legal moves' },
+  greedy: { label: 'Easy', help: 'Builds whatever it can afford, trades now and then' },
+  careful: { label: 'Medium', help: 'Trades only toward something it can build, keeps under the discard limit, robs whoever is ahead and blocks long roads' },
+  planner: { label: 'Hard', help: 'Plans its settlements and cities ahead, counts everyone\'s cards, races for Longest Road and Largest Army' },
+  nemesis: { label: 'Nemesis', help: 'Picks on one player each turn and says so in the chat; accept its trade to be left alone' },
+  lookahead: { label: 'Lookahead', help: 'Experimental: simulates the next turns before each move (slow)' },
+};
+export const BOT_ORDER = ['random', 'greedy', 'careful', 'planner', 'nemesis', 'lookahead'];
+export const botLabel = (strategy: string | undefined): string => (strategy && BOT_INFO[strategy] ? BOT_INFO[strategy].label : (strategy ?? 'bot'));

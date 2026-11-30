@@ -170,9 +170,14 @@ export function afterPlacing(w: Work, ctx: Ctx, id: PlayerId, edge: string) {
   if (w.state.phase !== 'playing' || !w.state.turn) return;
   const queue: Pending[] = [];
   discover(w, ctx, id, edge, queue);
+  // a find that leaves the main step (a choice to make, free roads to place) ends any open trade offer
+  if (queue.length > 0) cancelTrade(w);
   addPending(w, queue);
   const t = w.state.turn!;
-  if (t.step !== 'choice' && t.freeRoads > 0 && t.step !== 'roadBuilding' && placementsLeft(w.state, id)) w.emit({ type: 'StepChanged', step: 'roadBuilding' });
+  if (t.step !== 'choice' && t.freeRoads > 0 && t.step !== 'roadBuilding' && placementsLeft(w.state, id)) {
+    cancelTrade(w);
+    w.emit({ type: 'StepChanged', step: 'roadBuilding' });
+  }
 }
 
 // ---------------------------------------------------------------- event die

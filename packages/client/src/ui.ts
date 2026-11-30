@@ -15,6 +15,7 @@ import {
   type Trade,
 } from '@hexlands/engine';
 import { setSound, soundOn } from './sound.ts';
+import { botOffersMuted, canNotify, notifyOn, setBotOffersMuted, setNotify } from './notify.ts';
 import { renderBoardSvg } from './board.ts';
 import { h, replace } from './dom.ts';
 import { costSlots, costTip } from './tip.ts';
@@ -28,6 +29,9 @@ import {
   RES_ICON,
   RES_NAME,
   TRACK_INFO,
+  BOT_INFO,
+  BOT_ORDER,
+  botLabel,
   bundleText,
   cardOrder,
   fmtLeft,
@@ -49,6 +53,11 @@ export interface Actions {
   chat(text: string): void;
   rerender(): void;
   setName(name: string): void;
+  /** Bot offers were just muted: decline the open ones. */
+  declineMutedOffers(): void;
+  /** Ask for a rematch (or join the one someone started). */
+  rematch(): void;
+  joinRematch(): void;
 }
 
 type Body = HTMLElement | false | null | undefined | '';
@@ -123,7 +132,13 @@ export function renderLobby(s: AppState, a: Actions): HTMLElement {
   const u = s.update!;
   const view = u.view;
   const isHost = view.hostId === view.me;
-  const strategySel = h('select', { id: 'strategy' }, [...(s.info?.strategies ?? ['greedy', 'random'])].sort((x, y) => (x === 'greedy' ? -1 : y === 'greedy' ? 1 : 0)).map((x) => h('option', { value: x }, x === 'greedy' ? 'bot (smart)' : x === 'random' ? 'bot (random)' : x)));
+  const offered = s.info?.strategies ?? ['greedy', 'random'];
+  const rank = (x: string) => (BOT_ORDER.includes(x) ? BOT_ORDER.indexOf(x) : BOT_ORDER.length);
+  const botHelp = h('div', { class: 'muted bot-help', id: 'bot-help' }, BOT_INFO.greedy.help);
+  const strategySel = h('select', {
+    id: 'strategy', title: 'Which bot to add',
+    onChange: (e: Event) => { botHelp.textContent = BOT_INFO[(e.target as HTMLSelectElement).value]?.help ?? ''; },
+  }, [...offered].sort((x, y) => rank(x) - rank(y)).map((x) => h('option', { value: x, selected: x === 'greedy' || undefined }, BOT_INFO[x]?.label ?? x)));
   const addrs = (s.info?.addresses ?? []).map((ip) => `http://${ip}:${location.port || 80}`);
   return h('div', { class: 'center' },
     h('div', { class: 'card' },
@@ -139,12 +154,13 @@ export function renderLobby(s: AppState, a: Actions): HTMLElement {
           h('span', { class: 'dot', style: { background: COLOR_HEX[p.color] } }),
           h('b', {}, p.name), p.id === view.me && h('span', { class: 'muted' }, '(you)'),
           p.id === view.hostId && h('span', { class: 'badge host' }, 'host'),
-          p.kind !== 'human' && h('span', { class: 'badge' }, p.kind === 'bot' ? 'bot' : `external${p.strategy ? ': ' + p.strategy : ''}`),
+          p.kind !== 'human' && h('span', { class: 'badge', title: p.kind === 'bot' ? BOT_INFO[p.strategy ?? '']?.help : undefined }, p.kind === 'bot' ? `bot · ${botLabel(p.strategy)}` : `external${p.strategy ? ': ' + p.strategy : ''}`),
           h('span', { style: { flex: '1' } }),
           isHost && p.id !== view.me && h('button', { class: 'small danger', onClick: () => a.kick(p.id) }, 'Remove'),
         ),
       ),
       isHost && h('div', { class: 'row', style: { marginTop: '10px' } }, strategySel, h('button', { id: 'add-bot', disabled: view.players.length >= 4, onClick: () => a.addBot(strategySel.value) }, 'Add bot')),
+      isHost && botHelp,
       h('div', { class: 'muted', style: { marginTop: '8px', fontSize: '13px' } }, 'Your own bot can join with the room code over WebSocket — see docs/protocol.md.'),
     ),
     settingsCard(view, isHost, a),
@@ -374,7 +390,9 @@ export function renderGame(s: AppState, a: Actions): HTMLElement {
   });
   const bannerAge = s.fx.banner ? fxAge(s.fx.banner.at, 1000) : null;
   if (bannerAge !== null) boardWrap.append(h('div', { class: 'turn-banner', style: { '--fx-d': `-${bannerAge}ms` } }, s.fx.banner?.text ?? "It's your turn"));
-  if (view.trades.length > 0) boardWrap.append(h('div', { class: 'trade-stack' }, view.trades.map((t, i) => tradePanel(view, legal, a, t, i === 0))));
+  const fromBot = (t: Trade) => view.players.find((p) => p.id === t.from)?.kind === 'bot';
+  const shown = view.trades.filter((t) => !(botOffersMuted() && t.from !== view.me && fromBot(t)));
+  if (shown.length > 0) boardWrap.append(h('div', { class: 'trade-stack' }, shown.map((t, i) => tradePanel(view, legal, a, t, i === 0))));
   boardWrap.addEventListener('click', (e) => {
     const pick = (e.target as Element).closest('[data-select]');
     if (pick) {
@@ -403,6 +421,21 @@ export function renderGame(s: AppState, a: Actions): HTMLElement {
         b.title = soundOn() ? 'Turn bell off' : 'Turn bell on';
       },
     }, soundOn() ? '🔔' : '🔕'),
+    canNotify() && h('button', {
+      class: `small${notifyOn() ? '' : ' off'}`, id: 'notify-toggle',
+      title: notifyOn() ? 'Browser notifications are on (your turn, trade offers): click to turn off' : 'Get a browser notification when it is your turn or someone offers you a trade',
+      'aria-label': 'Toggle browser notifications',
+      onClick: () => void setNotify(!notifyOn()).then(() => a.rerender()),
+    }, '📣'),
+    h('button', {
+      class: `small${botOffersMuted() ? ' off' : ''}`, id: 'bot-offers-toggle',
+      title: botOffersMuted() ? 'Bot trade offers are muted (declined for you): click to see them again' : 'Mute trade offers from bots (they are declined for you)',
+      'aria-label': 'Mute or unmute bot trade offers',
+      onClick: () => {
+        setBotOffersMuted(!botOffersMuted());
+        a.declineMutedOffers();
+      },
+    }, '🤖'),
     isHost && h('button', { class: 'small', onClick: () => a.setModal({ kind: 'host' }) }, 'Host tools'),
     h('button', { class: 'small', onClick: () => a.setModal({ kind: 'help' }) }, 'Costs & rules'),
     h('button', { class: 'small danger', id: 'leave-game', onClick: () => a.setModal({ kind: 'leave' }) }, 'Leave game'),
@@ -694,6 +727,7 @@ function tradePanel(view: PlayerView, legal: LegalActions, a: Actions, t: Trade,
                 h('button', { class: 'primary trade-accept', disabled: !canAccept, onClick: () => a.command({ type: 'RespondTrade', tradeId: t.id, accept: true }) }, 'Accept'),
                 h('button', { class: 'trade-decline', onClick: () => a.command({ type: 'RespondTrade', tradeId: t.id, accept: false }) }, 'Decline'),
                 !canAccept && h('span', { class: 'muted' }, 'you cannot afford this'),
+                view.players.find((p) => p.id === t.from)?.kind === 'bot' && h('button', { class: 'small mute-bots', title: 'Decline every offer from bots from now on (undo with 🤖 in the top bar)', onClick: () => { setBotOffersMuted(true); a.declineMutedOffers(); } }, 'Mute bot offers'),
               ]
             : h('span', { class: 'muted' }, t.responses[view.me] ? 'You accepted. Waiting for the proposer…' : 'You declined.'),
         ),
@@ -1028,7 +1062,10 @@ function renderHostTools(
 export function renderOverlay(s: AppState, a: Actions): HTMLElement | null {
   const u = s.update;
   if (s.welcome && s.conn !== 'open') {
-    return h('div', { class: 'overlay', id: 'reconnecting' }, h('div', { class: 'box' }, h('div', { class: 'spinner' }), h('h2', {}, 'Reconnecting…'), h('div', { class: 'muted' }, 'Your seat is kept. The game continues when the connection is back.')));
+    return h('div', { class: 'overlay', id: 'reconnecting' }, h('div', { class: 'box' }, h('div', { class: 'spinner' }),
+      s.restarting
+        ? [h('h2', {}, 'Hexlands is being updated…'), h('div', { class: 'muted' }, 'Back in a few seconds. Your seat and the game are kept; this page reconnects by itself.')]
+        : [h('h2', {}, 'Reconnecting…'), h('div', { class: 'muted' }, 'Your seat is kept. The game continues when the connection is back.')]));
   }
   if (u && u.status === 'diverged' && s.modal?.kind !== 'host') {
     const isHost = u.view.hostId === u.view.me;
@@ -1041,7 +1078,13 @@ export function renderOverlay(s: AppState, a: Actions): HTMLElement | null {
     return h('div', { class: 'overlay', id: 'winner' }, confettiAge !== null && confetti(confettiAge), h('div', { class: 'box' },
       h('h2', {}, `🏆 ${v.players.find((p) => p.id === v.winner)?.name ?? 'Someone'} wins!`),
       h('div', { class: 'scoreboard' }, ranking.map((p) => h('div', { class: 'player-line' }, h('span', { class: 'dot', style: { background: COLOR_HEX[p.color] } }), h('b', {}, p.name), h('span', { style: { flex: '1' } }), `${p.points} points`))),
-      h('div', { class: 'row', style: { justifyContent: 'center' } }, h('button', { id: 'show-stats', onClick: () => a.setModal({ kind: 'stats' }) }, '📊 Statistics'), h('button', { onClick: () => a.setModal({ kind: 'help' }) }, 'Close'), h('button', { class: 'primary', onClick: () => a.leave() }, 'Back to start')),
+      s.rematch && h('div', { class: 'muted', id: 'rematch-note', style: { textAlign: 'center', marginBottom: '8px' } }, `${s.rematch.by} started a rematch (room ${s.rematch.room}).`),
+      h('div', { class: 'row', style: { justifyContent: 'center' } },
+        h('button', { id: 'show-stats', onClick: () => a.setModal({ kind: 'stats' }) }, '📊 Statistics'),
+        h('button', { onClick: () => a.setModal({ kind: 'help' }) }, 'Close'),
+        h('button', { onClick: () => a.leave() }, 'Back to start'),
+        h('button', { class: 'primary', id: 'rematch', disabled: (s.rematchAsked && !s.rematch) || undefined, title: 'A new game with the same settings and bots; everyone here is invited', onClick: () => a.rematch() }, s.rematch ? '🔁 Join the rematch' : s.rematchAsked ? 'Starting…' : '🔁 Rematch'),
+      ),
     ));
   }
   return null;

@@ -14,6 +14,8 @@ const server = await startServer({
   dataDir,
   staticDir,
   botDelayMs: [delay * 0.6, delay * 1.4],
+  // how long a bot waits for people to answer its trade offer
+  offerWaitMs: process.env.OFFER_WAIT_MS ? Number(process.env.OFFER_WAIT_MS) : undefined,
   // Client bundle plus engine/server sources: a change to any of them means connected browsers should reload.
   buildId: () => computeBuildId([staticDir, path.join(import.meta.dirname, '../../engine/src'), import.meta.dirname]),
 });

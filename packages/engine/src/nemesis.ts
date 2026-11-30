@@ -24,6 +24,8 @@ interface Memory {
   shake: 'idle' | 'chatted' | 'offered' | 'done';
   waits: number;
   spared: boolean;
+  /** The target said no to this turn's offer (and has been told what that means). */
+  scorned: boolean;
   hits: Record<PlayerId, number>;
 }
 const memory = new Map<string, Memory>();
@@ -35,7 +37,7 @@ export function makeNemesis(fallback: Strategy): Strategy {
     id: 'nemesis',
     decide(view, legal, rng, ledger) {
       const key = `${view.gameId}:${view.me}`;
-      const mem = memory.get(key) ?? memory.set(key, { target: null, pending: false, lastHit: null, announced: -1, hitThisTurn: false, shake: 'idle', waits: 0, spared: false, hits: {} }).get(key)!;
+      const mem = memory.get(key) ?? memory.set(key, { target: null, pending: false, lastHit: null, announced: -1, hitThisTurn: false, shake: 'idle', waits: 0, spared: false, scorned: false, hits: {} }).get(key)!;
       const turn = view.turn;
       if (view.phase === 'playing' && turn && turn.player === view.me && turn.number !== mem.announced) {
         // a new turn of mine: if the last one hurt nobody, the target stays
@@ -45,6 +47,7 @@ export function makeNemesis(fallback: Strategy): Strategy {
         mem.shake = 'idle';
         mem.waits = 0;
         mem.spared = false;
+        mem.scorned = false;
         mem.announced = turn.number;
         const others = view.players.filter((p) => p.id !== view.me);
         if (!mem.pending || !mem.target) {
@@ -70,6 +73,7 @@ export function makeNemesis(fallback: Strategy): Strategy {
           mem.shake = offer ? 'offered' : 'done';
           if (offer) return offer;
         } else if (mem.shake === 'offered') {
+          const offer = view.trades.find((x) => x.from === view.me && x.to?.includes(t));
           const accepted = of(legal, 'ConfirmTrade').find((c) => c.with === t);
           if (accepted) {
             // bought off: no harm to them this turn, and the next turn moves on to someone else
@@ -80,12 +84,17 @@ export function makeNemesis(fallback: Strategy): Strategy {
             mem.lastHit = t;
             return accepted;
           }
-          const plain: LegalActions = { ...legal, commands: legal.commands.filter((c) => c.type !== 'ConfirmTrade' && c.type !== 'CancelTrade' && c.type !== 'ProposeTrade'), parameterized: legal.parameterized.filter((q) => q.type !== 'ProposeTrade') };
+          const plain: LegalActions = { ...legal, commands: legal.commands.filter((c) => c.type !== 'ConfirmTrade' && c.type !== 'CancelTrade' && c.type !== 'ProposeTrade' && c.type !== 'PlayKnight' && c.type !== 'PlayMonopoly'), parameterized: legal.parameterized.filter((q) => q.type !== 'ProposeTrade') };
           const next = careful.decide(view, plain, rng, ledger);
           if (next && next.type !== 'EndTurn') return next;
-          if (open && mem.waits < 2) {
+          const declined = !offer || offer.responses[t] === false;
+          if (open && !declined && mem.waits < 2) {
             mem.waits++;
             return { type: 'Chat', player: view.me, text: `Waiting on your answer, ${tname}...` };
+          }
+          if (declined && offer && !mem.scorned) {
+            mem.scorned = true;
+            return { type: 'Chat', player: view.me, text: `Your loss, ${tname}.` };
           }
           mem.shake = 'done';
           const cancel = of(legal, 'CancelTrade')[0];

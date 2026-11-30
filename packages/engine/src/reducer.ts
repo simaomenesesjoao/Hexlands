@@ -302,8 +302,9 @@ export function applyEvent(state: GameState, e: GameEvent): GameState {
       }
       case 'CityBuilt': {
         const p = P(e.player);
+        const fallen = s.buildings[e.vertex]?.fallen;
         s.buildings[e.vertex] = { owner: e.player, kind: 'city' };
-        if (p) {
+        if (p && !fallen) {
           p.pieces.city -= 1;
           p.pieces.settlement += 1;
         }
@@ -346,10 +347,13 @@ export function applyEvent(state: GameState, e: GameEvent): GameState {
         const b = s.buildings[e.vertex];
         const p = P(e.player);
         if (b && b.kind === 'city') {
-          b.kind = 'settlement';
-          if (p) {
+          if (p && p.pieces.settlement > 0) {
+            b.kind = 'settlement';
             p.pieces.city += 1;
             p.pieces.settlement -= 1;
+          } else {
+            // no settlement in supply: the city piece is turned on its side and counts as one
+            s.buildings[e.vertex] = { owner: b.owner, kind: 'settlement', fallen: true };
           }
         }
         if (s.walls[e.vertex]) {

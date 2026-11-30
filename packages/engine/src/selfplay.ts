@@ -141,8 +141,8 @@ export function checkInvariants(s: GameState, level: 'full' | 'structural' = 'fu
     let cities = 0;
     for (const b of Object.values(s.buildings)) {
       if (b.owner !== p.id) continue;
-      if (b.kind === 'settlement') settlements++;
-      else cities++;
+      if (b.kind === 'settlement' && !b.fallen) settlements++;
+      else cities++; // a fallen city is still a city piece
     }
     const roads = Object.values(s.roads).filter((o) => o === p.id).length;
     if (p.pieces.road + roads !== 15) fail(`${p.id} road pieces off`);

@@ -51,6 +51,8 @@ export interface RoomOptions {
   log: (msg: string) => void;
   /** Current build id of the running code, sent in `welcome` so clients can detect updates. */
   getBuild?: () => string | null;
+  /** How long a bot waits for connected people to answer its trade offer before moving on (default 15 s). */
+  offerWaitMs?: number;
 }
 
 export const cryptoRng: Rng = () => crypto.randomInt(0, 2 ** 32) / 2 ** 32;
@@ -66,6 +68,8 @@ export class Room {
   private ledgers = new Map<PlayerId, Ledger>();
   seats = new Map<PlayerId, Seat>();
   status: 'ok' | 'diverged' = 'ok';
+  /** Once the game is over: the room of its rematch, and who started it. */
+  rematch: { room: string; by: string } | null = null;
   divergence: { seq: number; diff: string[] } | null = null;
   private log!: EventLog;
   private timers = new Map<PlayerId, NodeJS.Timeout>();
@@ -130,6 +134,7 @@ export class Room {
         room.ops(`DIVERGED at seq ${snap.seq}: replaying the log gives a different state than the snapshot:\n${room.divergence!.diff.join('\n')}`);
       }
     }
+    room.rematch = readJson<{ room: string; by: string }>(path.join(dir, 'rematch.json')) ?? null;
     const seats = readJson<Record<PlayerId, { token: string; timeoutMs?: number }>>(path.join(dir, 'seats.json')) ?? {};
     for (const p of state.players) {
       const s = seats[p.id];
@@ -180,10 +185,10 @@ export class Room {
     return { ok: true, playerId, token };
   }
 
-  addBot(strategy = 'greedy'): Result<{ playerId: PlayerId }> {
+  addBot(strategy = 'greedy', named?: string): Result<{ playerId: PlayerId }> {
     const taken = new Set(this.state.players.map((p) => p.name));
-    const name = BOT_NAMES.find((n) => !taken.has(`${n} (bot)`)) ?? `Bot${this.state.players.length + 1}`;
-    const res = this.addPlayer(`${name} (bot)`.slice(0, 24), 'bot', STRATEGIES[strategy] ? strategy : 'greedy');
+    const name = named && !taken.has(named) ? named : `${BOT_NAMES.find((n) => !taken.has(`${n} (bot)`)) ?? `Bot${this.state.players.length + 1}`} (bot)`;
+    const res = this.addPlayer(name.slice(0, 24), 'bot', STRATEGIES[strategy] ? strategy : 'greedy');
     return res.ok ? { ok: true, playerId: res.playerId } : res;
   }
 
@@ -204,6 +209,14 @@ export class Room {
     seat.conn = conn;
     conn.send({ t: 'welcome', protocol: PROTOCOL_VERSION, room: this.code, playerId, token: seat.token, host: this.state.hostId === playerId, build: this.opts.getBuild?.() ?? undefined });
     this.sendUpdate(seat, this.events.slice(-200), true);
+    if (this.rematch) conn.send({ t: 'rematch', ...this.rematch });
+  }
+
+  /** Remember the rematch room and tell everyone at this table. */
+  setRematch(room: string, by: string): void {
+    this.rematch = { room, by };
+    writeJsonAtomic(path.join(this.dir, 'rematch.json'), this.rematch);
+    for (const seat of this.seats.values()) seat.conn?.send({ t: 'rematch', ...this.rematch });
   }
 
   /** Send a notice to everyone currently connected to this room. */
@@ -380,11 +393,40 @@ export class Room {
     if (this.forced.has(id)) this.forcedTimers.set(id, setTimeout(() => this.forcedStep(id), res && res.ok ? 400 : 1500));
   }
 
+  /**
+   * How much longer a bot should hold its turn for people to answer its open offer: connected humans it
+   * offered to who have not answered yet, for up to `offerWaitMs` after the offer. 0 once someone has
+   * accepted (the bot can trade) or everyone asked has answered.
+   */
+  offerWait(id: PlayerId): number {
+    const limit = this.opts.offerWaitMs ?? 15_000;
+    let wait = 0;
+    for (const t of this.state.trades) {
+      if (t.from !== id) continue;
+      if (Object.values(t.responses).some(Boolean)) return 0;
+      const pending = this.state.players.some((p) => p.id !== id && p.kind === 'human' && (!t.to || t.to.includes(p.id)) && t.responses[p.id] === undefined && this.connected(p.id));
+      if (!pending) continue;
+      let at = Date.now();
+      for (let i = this.events.length - 1; i >= 0; i--) {
+        const e = this.events[i];
+        if (e.type === 'TradeProposed' && e.id === t.id) { at = e.ts; break; }
+      }
+      wait = Math.max(wait, at + limit - Date.now());
+    }
+    return Math.max(0, wait);
+  }
+
   private fireBot(id: PlayerId): void {
     this.timers.delete(id);
     if (this.closed || this.status !== 'ok') return;
     if (!playersToAct(this.state).includes(id)) return;
     const p = playerOf(this.state, id)!;
+    // people are still looking at this bot's offer: hold the turn (bots answer on their own timers)
+    const hold = p.kind === 'bot' ? this.offerWait(id) : 0;
+    if (hold > 0) {
+      this.timers.set(id, setTimeout(() => this.fireBot(id), Math.min(hold, 1000)));
+      return;
+    }
     const strategy = STRATEGIES[p.strategy ?? ''] ?? STRATEGIES.greedy;
     const view = viewFor(this.state, id);
     const legal = legalCommands(this.state, id);

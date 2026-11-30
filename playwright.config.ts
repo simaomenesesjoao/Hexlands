@@ -20,7 +20,8 @@ export default defineConfig({
     url: `http://127.0.0.1:${PORT}/api/info`,
     reuseExistingServer: false,
     timeout: 30_000,
-    env: { PORT: String(PORT), HOST: '127.0.0.1', DATA_DIR: dataDir, BOT_DELAY_MS: '0' },
+    // the scripted players never answer trade offers: don't let bots wait long for them
+    env: { PORT: String(PORT), HOST: '127.0.0.1', DATA_DIR: dataDir, BOT_DELAY_MS: '0', OFFER_WAIT_MS: '1500' },
   },
   use: {
     baseURL: `http://127.0.0.1:${PORT}`,

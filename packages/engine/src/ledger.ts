@@ -5,11 +5,17 @@ import { RESOURCES, type Card, type GameEvent, type PlayerId, type Res } from '.
 export interface HandGuess {
   /** Cards known to be in the hand, by kind. */
   known: Record<string, number>;
-  /** Cards in the hand whose kind this bot never saw (stolen or discarded out of sight). */
+  /** Cards in the hand whose kind this bot never saw (stolen by them out of sight). */
   unknown: number;
+  /**
+   * Cards that left the hand without their kind being shown (stolen from them or discarded out of sight).
+   * They come out of `known` and `unknown` somewhere, but nobody can say where: so `known` is an upper
+   * bound for each kind, and the hand holds `known + unknown - lost` cards in all.
+   */
+  lost: number;
 }
 
-const blank = (): HandGuess => ({ known: {}, unknown: 0 });
+const blank = (): HandGuess => ({ known: {}, unknown: 0, lost: 0 });
 const sum = (r: Res | undefined) => Object.values(r ?? {}).reduce((a, n) => a + (n ?? 0), 0);
 
 /**
@@ -54,6 +60,9 @@ export class Ledger {
     }
   }
 
+  /** Cards that left the books without a place to come from: an event this ledger does not understand (0 in a sound game). */
+  mismatches = 0;
+
   private spend(p: PlayerId, r: Res | undefined): void {
     const h = this.hand(p);
     for (const [k, n] of Object.entries(r ?? {})) {
@@ -62,17 +71,36 @@ export class Ledger {
       h.known[k] = (h.known[k] ?? 0) - have;
       left -= have;
       // the rest must have come out of the cards whose kind is not known
-      h.unknown = Math.max(0, h.unknown - left);
+      const wild = Math.min(left, h.unknown);
+      h.unknown -= wild;
+      left -= wild;
+      if (left > 0) this.mismatches += left;
+    }
+    this.tidy(h);
+  }
+
+  /** A card of unknown kind leaves a hand: don't guess which, just remember that one is gone. */
+  private lose(p: PlayerId, kind?: Card): void {
+    if (kind) { this.spend(p, { [kind]: 1 }); return; }
+    const h = this.hand(p);
+    h.lost++;
+    this.tidy(h);
+  }
+
+  /** An empty hand is fully known again. */
+  private tidy(h: HandGuess): void {
+    const total = Object.values(h.known).reduce((a, n) => a + Math.max(0, n ?? 0), 0) + h.unknown;
+    if (h.lost >= total) {
+      for (const k of Object.keys(h.known)) h.known[k] = 0;
+      h.unknown = 0;
+      h.lost = 0;
     }
   }
 
-  /** A card of unknown kind leaves a hand: it is more likely one of the kinds the hand has most of. */
-  private lose(p: PlayerId, kind?: Card): void {
+  /** How many cards `p` holds, by this ledger's count. */
+  count(p: PlayerId): number {
     const h = this.hand(p);
-    if (kind) { this.spend(p, { [kind]: 1 }); return; }
-    if (h.unknown > 0) { h.unknown--; return; }
-    const top = Object.entries(h.known).sort((a, b) => b[1] - a[1])[0];
-    if (top && top[1] > 0) h.known[top[0]]--;
+    return Object.values(h.known).reduce((a, n) => a + Math.max(0, n ?? 0), 0) + h.unknown - h.lost;
   }
 
   private apply(e: GameEvent): void {
@@ -113,6 +141,22 @@ export class Ledger {
         for (const [p, n] of Object.entries(e.taken)) {
           this.spend(p, { [e.resource]: n });
           total += n;
+          // they had exactly n: any more I had on the books for them was among the cards they lost unseen
+          const h = this.hand(p);
+          const extra = Math.max(0, h.known[e.resource] ?? 0);
+          h.known[e.resource] = 0;
+          h.lost = Math.max(0, h.lost - extra);
+          this.tidy(h);
+        }
+        // and everyone the monopoly took nothing from holds none of it now (nor did they, beyond lost cards)
+        for (const p of Object.keys(this.hands)) {
+          if (p === e.player || e.taken[p] !== undefined) continue;
+          const h = this.hand(p);
+          const extra = Math.max(0, h.known[e.resource] ?? 0);
+          if (extra === 0) continue;
+          h.known[e.resource] = 0;
+          h.lost = Math.max(0, h.lost - extra);
+          this.tidy(h);
         }
         this.gain(e.player, { [e.resource]: total }, false);
         break;
@@ -134,13 +178,17 @@ export class Ledger {
     }
   }
 
-  /** How many cards of `kind` I think `p` holds (known ones plus a share of the unknown ones). */
+  /** How many cards of `kind` I think `p` holds: known ones plus a share of the unknown ones, less a share of the lost ones. */
   expect(p: PlayerId, kind: Card, handCount?: number): number {
     const h = this.hand(p);
     const known = Math.max(0, h.known[kind] ?? 0);
     const knownTotal = Object.values(h.known).reduce((a, n) => a + Math.max(0, n ?? 0), 0);
-    const unknown = handCount !== undefined ? Math.max(0, handCount - knownTotal) : h.unknown;
-    return known + unknown / RESOURCES.length;
+    const books = knownTotal + h.unknown;
+    if (books <= 0) return handCount ? handCount / RESOURCES.length : 0;
+    const raw = known + h.unknown / RESOURCES.length;
+    // every card on the books survived the unseen losses with the same odds; scale to the real hand size
+    const size = handCount ?? books - h.lost;
+    return raw * (size / books);
   }
 
   /** The probability-ish weight that a random card from `p` is of this kind. */
@@ -151,10 +199,10 @@ export class Ledger {
   /** Could `p` pay for something right now, as far as I can tell? (optimistic: unknown cards count as wild) */
   mightAfford(p: PlayerId, cost: Res, handCount: number): boolean {
     const h = this.hand(p);
+    if (sum(cost) > handCount) return false;
     let short = 0;
     for (const [k, n] of Object.entries(cost)) short += Math.max(0, (n ?? 0) - Math.max(0, h.known[k] ?? 0));
-    const knownTotal = Object.values(h.known).reduce((a, n) => a + Math.max(0, n ?? 0), 0);
-    return short <= Math.max(0, handCount - knownTotal);
+    return short <= h.unknown;
   }
 }
 

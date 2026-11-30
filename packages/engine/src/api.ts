@@ -174,6 +174,7 @@ export const MESSAGE_DOCS: MessageDoc[] = [
   },
   { t: 'addBot', direction: 'client->server', who: 'host', summary: 'Add a server-managed bot to the lobby.', params: [p('strategy', 'string', false, 'see enums.strategies')], example: { t: 'addBot', strategy: 'greedy' } },
   { t: 'kick', direction: 'client->server', who: 'host', summary: 'Remove a player from the lobby.', params: [p('player', 'string')], example: { t: 'kick', player: 'p3' } },
+  { t: 'rematch', direction: 'client->server', who: 'player', summary: 'Once the game is over: start a new room with the same settings, rules and bots (or get the one someone already started). Everyone at the table is sent a rematch message.', example: { t: 'rematch' } },
   {
     t: 'admin',
     direction: 'client->server',
@@ -188,6 +189,7 @@ export const MESSAGE_DOCS: MessageDoc[] = [
   { t: 'reject', direction: 'server->client', summary: 'Your command (with an id) was refused; error says why. Nothing changed.' },
   { t: 'adminResult', direction: 'server->client', summary: 'Reply to an admin request: {id, ok, data?, error?}.' },
   { t: 'api', direction: 'server->client', summary: 'Reply to describe (this document).' },
+  { t: 'rematch', direction: 'server->client', summary: 'Someone started a rematch of this finished game: {room, by}. Join it with a normal hello {name, room}.' },
   {
     t: 'notice',
     direction: 'server->client',

@@ -51,6 +51,9 @@ h1, h2, h3 { margin: 0 0 8px; }
 .game-root { display: flex; flex-direction: column; height: 100%; min-height: 100vh; }
 .topbar { display: flex; gap: 12px; align-items: center; padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
 .topbar .spacer { flex: 1; }
+/* a toggle that is off: dimmed, with a red slash across the icon */
+.topbar button.off { position: relative; opacity: 0.6; }
+.topbar button.off::after { content: ''; position: absolute; left: 22%; right: 22%; top: 50%; border-top: 2px solid var(--bad); transform: rotate(-35deg); pointer-events: none; }
 .game { display: grid; grid-template-columns: 250px minmax(0, 1fr) 380px; gap: 12px; padding: 12px; flex: 1; min-height: 0; }
 .board-wrap { position: relative; background: var(--sea); border-radius: 12px; border: 1px solid var(--line); display: flex; align-items: center; justify-content: center; min-height: 300px; overflow: hidden; }
 .board-svg { width: 100%; height: 100%; max-height: calc(100vh - 90px); display: block; }
@@ -149,6 +152,7 @@ h1, h2, h3 { margin: 0 0 8px; }
 .log .chat { color: #c9d6ff; }
 .trade-stack { position: absolute; top: 58px; right: 12px; width: 270px; max-height: calc(100% - 130px); overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
 .trade-card { background: rgba(18,22,31,0.9); border: 1px dashed var(--accent); border-radius: 12px; padding: 8px 10px; font-size: 13px; }
+.trade-card .mute-bots { margin-left: auto; opacity: 0.8; }
 .mini { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 
 /* modal + overlay */
@@ -407,3 +411,7 @@ button.progress-card sup { font-size: 11px; }
 .barb-hud .barb-track .step { padding: 4px 0; font-size: 12px; }
 .barb-hud .barb-line { font-size: 12px; margin-top: 5px; }
 @media (max-width: 900px) { .board-wrap .barb-hud { width: 180px; padding: 6px 8px; } }
+
+/* the bot picker in the lobby: short names, and what the chosen one does underneath */
+#strategy { max-width: 100%; min-width: 0; }
+.bot-help { font-size: 13px; margin-top: 6px; }

@@ -39,6 +39,7 @@ room with `kind: "external"`; the host does not have to create seats.
 | `pong` | Reply to `ping` |
 | `api` | Reply to `describe`: every call you can make, with parameters (see below) |
 | `notice` | `{kind, message, build?}` announcement; see **Updates and notices** |
+| `rematch` | `{room, by}`: someone started a rematch of this finished game; join `room` with a normal `hello` |
 
 ### `update`
 
@@ -69,6 +70,7 @@ legal commands it simply waits for the next update.
 { "t": "command", "id": 7, "command": { "type": "BuildRoad", "edge": "0,0|1,0" } }
 { "t": "addBot", "strategy": "greedy" }     // host, lobby only
 { "t": "kick", "player": "p3" }             // host, lobby only
+{ "t": "rematch" }                          // anyone, once the game is over: same settings, rules and bots in a new room
 { "t": "ping" }
 { "t": "describe" }                        // ask what you can call, and with which parameters
 ```

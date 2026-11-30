@@ -262,6 +262,9 @@ export function settlementError(s: GameState, id: PlayerId, v: VertexId, setup: 
 export function cityError(s: GameState, id: PlayerId, v: VertexId): string | null {
   const b = s.buildings[v];
   if (!b || b.owner !== id || b.kind !== 'settlement') return 'you need a settlement there';
+  // a pillaged city lying on its side is rebuilt first, and needs no new city piece
+  if (b.fallen) return null;
+  if (Object.values(s.buildings).some((x) => x.owner === id && x.fallen)) return 'rebuild your pillaged city first';
   const p = player(s, id);
   if (!p || p.pieces.city <= 0) return 'no cities left';
   return null;

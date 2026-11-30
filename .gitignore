@@ -25,6 +25,8 @@ __pycache__/
 
 # reference screenshot of another game's UI: not ours to publish
 ui.webp
+# printed rulebooks kept for reference (copyrighted): not ours to publish
+*.pdf
 
 # editors and OS
 .vscode/

@@ -192,6 +192,12 @@ export interface Trade {
 export interface Building {
   owner: PlayerId;
   kind: 'settlement' | 'city';
+  /**
+   * Cities & Knights: a city the barbarians pillaged when its owner had no settlement left in supply.
+   * The city piece lies on its side and counts as a settlement; it must be rebuilt before any other
+   * settlement becomes a city (and rebuilding it uses no new piece).
+   */
+  fallen?: true;
 }
 
 export interface GameState {

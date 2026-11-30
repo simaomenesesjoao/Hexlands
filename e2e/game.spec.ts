@@ -197,8 +197,12 @@ test.describe('server restart under a live browser', () => {
       await autoPlay(page, (s) => s.phase === 'playing' && s.turnNumber >= 3);
       const before = await snap(page);
 
+      // a planned restart says so first (main.ts does this on SIGTERM)
+      server.announce({ t: 'notice', kind: 'restart', message: 'The server is restarting. You will reconnect automatically.' });
+      await page.waitForTimeout(150);
       await server.close(); // "the developer saved a file and the server restarted"
       await expect(page.locator('#reconnecting')).toBeVisible();
+      await expect(page.locator('#reconnecting')).toContainText('being updated');
       await page.screenshot({ path: 'e2e/results/reconnecting.png' });
       server = await startServer(opts);
 
@@ -591,8 +595,15 @@ test('Cities & Knights progress cards: Alchemist picks the dice, Inventor swaps 
   const before = await page.evaluate(() => JSON.stringify((window as any).__hexlands.state.update.view.tiles.map((t: any) => t.number)));
   await page.click('button[data-progress="inventor"]');
   const picks = page.locator('.select-target');
-  await picks.nth(0).click({ force: true });
-  await picks.nth(1).click({ force: true });
+  // two hexes with different numbers (swapping two 4s would change nothing to see)
+  const pair = await page.evaluate(() => {
+    const numbers = Object.fromEntries((window as any).__hexlands.state.update.view.tiles.map((t: any) => [t.id, t.number]));
+    const hexes = [...document.querySelectorAll('.select-target')].map((el) => JSON.parse(el.getAttribute('data-select')!).from as string);
+    const j = hexes.findIndex((x) => numbers[x] !== numbers[hexes[0]]);
+    return [0, j];
+  });
+  await picks.nth(pair[0]).click({ force: true });
+  await picks.nth(pair[1]).click({ force: true });
   await page.click('#confirm-yes');
   await expect.poll(() => page.evaluate(() => JSON.stringify((window as any).__hexlands.state.update.view.tiles.map((t: any) => t.number)))).not.toBe(before);
   await expect(page.locator('#log')).toContainText('swapped two number tokens');

@@ -119,6 +119,8 @@ export const clientMessageSchema = z.discriminatedUnion('t', [
   z.object({ t: z.literal('admin'), id: z.number().int().optional(), request: adminSchema }),
   z.object({ t: z.literal('describe') }),
   z.object({ t: z.literal('ping') }),
+  /** After a game ends: start a new room with the same settings and bots (or get the one someone already started). */
+  z.object({ t: z.literal('rematch') }),
 ]);
 export type ClientMessage = z.infer<typeof clientMessageSchema>;
 
@@ -149,4 +151,6 @@ export type ServerMessage =
   | { t: 'api' } & ApiDescription
   | { t: 'notice'; kind: 'info' | 'reload' | 'restart'; message: string; build?: string }
   | { t: 'error'; code: string; message: string }
+  /** Someone started a rematch of this (finished) game: join `room` with a normal hello to play again. */
+  | { t: 'rematch'; room: string; by: string }
   | { t: 'pong' };

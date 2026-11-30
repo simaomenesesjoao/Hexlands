@@ -303,7 +303,6 @@ function plan(view: PlayerView, legal: LegalActions, rng: Rng, ledger?: Ledger, 
   }
 
   if (has('RollDice')) {
-    proposals.set(me, 0);
     // a knight first when the robber is sitting on my best hex
     const knight = of(legal, 'PlayKnight')[0];
     if (knight && (robberOnMe(view, b) || armyCounts(view) || (careful && ahead && !robberOnLeader(view, b, ahead)))) return knight;
@@ -404,7 +403,16 @@ function plan(view: PlayerView, legal: LegalActions, rng: Rng, ledger?: Ledger, 
   return null;
 }
 
+/** Offers made, per bot and game, on which turn: at most one a turn, so people are not flooded with them. */
 const proposals = new Map<string, number>();
+/** Has this bot already made an offer this turn? (and if not, remember that it is making one now) */
+export function offerOnce(view: PlayerView, make = false): boolean {
+  const key = `${view.gameId}:${view.me}`;
+  const turn = view.turn?.number ?? -1;
+  if (proposals.get(key) === turn) return false;
+  if (make) proposals.set(key, turn);
+  return true;
+}
 
 /** Length of an owner's longest road if `extra` were added (roads only; others' buildings cut a road). */
 export function roadLen(b: Board, owner: string, extra?: EdgeId): number {
@@ -476,11 +484,10 @@ function armyRace(view: PlayerView): boolean {
   return reach >= 1 && bar + 1 - reach <= 2;
 }
 
-/** Offer one spare card for one the plan lacks, at most twice a turn (the bank costs more than another player does). */
+/** Offer one spare card for one the plan lacks, at most once a turn (the bank costs more than another player does). */
 function proposeTrade(view: PlayerView, legal: LegalActions, goal: Res, ledger?: Ledger, careful?: { b: Board; ahead: string | null }): Command | null {
   if (!legal.parameterized.some((p) => p.type === 'ProposeTrade')) return null;
-  const n = proposals.get(view.me) ?? 0;
-  if (n >= 2) return null;
+  if (!offerOnce(view)) return null;
   const hand = view.myHand as Res;
   const lacking = RESOURCES.filter((r) => (goal[r] ?? 0) > (hand[r] ?? 0));
   if (lacking.length === 0) return null;
@@ -513,7 +520,7 @@ function proposeTrade(view: PlayerView, legal: LegalActions, goal: Res, ledger?:
     if (pool.length === 0) return null;
     to = pool;
   }
-  proposals.set(view.me, n + 1);
+  offerOnce(view, true);
   return { type: 'ProposeTrade', player: view.me, give: { [give]: 1 }, get: { [get]: 1 }, ...(to ? { to } : {}) };
 }
 

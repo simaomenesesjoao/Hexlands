@@ -620,6 +620,9 @@ function buildShipInSetup(w: Work, id: PlayerId, edge: string) {
 function finalize(w: Work) {
   const s = w.state;
   if (s.phase !== 'playing' && s.phase !== 'setup') return;
+  // an open trade offer only lives in the main step: whatever moved play elsewhere (a choice to make,
+  // free roads, a robber to move) has ended it
+  if (s.trades.length > 0 && s.turn && s.turn.step !== 'main') cancelTrade(w);
   // Longest road
   const lengths = s.players.map((p) => ({ id: p.id, len: longestRoadLength(s, p.id) }));
   const max = Math.max(0, ...lengths.map((l) => l.len));

@@ -75,6 +75,12 @@ export interface AppState {
   info: { addresses: string[]; strategies: string[] } | null;
   adminOut: string;
   name: string;
+  /** The server said it is restarting: the reconnect screen says so. */
+  restarting: boolean;
+  /** A rematch of this (finished) game, once someone started one. */
+  rematch: { room: string; by: string } | null;
+  /** I asked for the rematch: join it as soon as the server answers. */
+  rematchAsked: boolean;
 }
 
 export const zeroBundle = (): Record<Card, number> => ({ wood: 0, brick: 0, sheep: 0, wheat: 0, ore: 0, cloth: 0, coin: 0, paper: 0 });
@@ -106,6 +112,9 @@ export function newState(): AppState {
     info: null,
     adminOut: '',
     name,
+    restarting: false,
+    rematch: null,
+    rematchAsked: false,
   };
 }
 

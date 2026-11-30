@@ -26,6 +26,8 @@ export interface ServerOptions {
   /** Directory with the built client, if any. */
   staticDir?: string;
   botDelayMs?: [number, number];
+  /** How long a bot waits for people to answer its trade offer (default 15 s). */
+  offerWaitMs?: number;
   snapshotEvery?: number;
   log?: (msg: string) => void;
   /** Max messages per second per connection (token bucket, burst of twice that). Default 50. */
@@ -79,6 +81,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
   const roomOpts: RoomOptions = {
     dataDir: options.dataDir,
     botDelayMs: options.botDelayMs ?? [700, 1500],
+    offerWaitMs: options.offerWaitMs,
     snapshotEvery: options.snapshotEvery ?? 25,
     rng: cryptoRng,
     log,
@@ -390,6 +393,19 @@ function handleMessage(
       seat?.conn?.send({ t: 'error', code: 'kicked', message: 'the host removed you from the game' });
       seat?.conn?.close(4002, 'kicked');
       room.removeSeat(msg.player);
+      return;
+    }
+    case 'rematch': {
+      if (room.state.phase !== 'finished') return fail('not_finished', 'a rematch can only start once the game is over');
+      const by = room.state.players.find((p) => p.id === me)?.name ?? me;
+      try {
+        const before = room.rematch?.room;
+        const next = manager.rematch(room, by);
+        // a new rematch was announced to the whole table; an existing one is sent to whoever asked
+        if (before === next.code) conn.send({ t: 'rematch', room: next.code, by: room.rematch?.by ?? by });
+      } catch (err) {
+        fail('rematch_failed', (err as Error).message);
+      }
       return;
     }
     case 'admin': {

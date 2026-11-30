@@ -116,3 +116,34 @@ describe('the nemesis shake-down', () => {
     expect(bought).toBeGreaterThan(0);
   }, 120_000);
 });
+
+describe('every bot together, every expansion', () => {
+  const TI = { map: 'treasure-islands', expansions: ['seafarers', 'citiesKnights'] } as const;
+  it('keeps every invariant (open offers end when play leaves the main step) and replays identically', () => {
+    for (const seed of [4, 7]) {
+      const res = runGame({ seed, strategies: ['nemesis', 'planner', 'careful', 'greedy'], settings: { ...TI, expansions: [...TI.expansions] }, maxSteps: 60000, onStep: (s) => checkInvariants(s) });
+      checkReplay(res.events, res.state);
+      expect(res.finished, `seed ${seed}`).toBe(true);
+    }
+  }, 60_000);
+
+  it('a city pillaged with no settlement in supply lies on its side, counts as a settlement, and is rebuilt first', async () => {
+    const { validCities } = await import('../src/rules.ts');
+    let fallenSeen = 0;
+    const res = runGame({
+      seed: 4, strategies: ['nemesis', 'planner', 'careful', 'greedy'], settings: { ...TI, expansions: [...TI.expansions] }, maxSteps: 60000,
+      onStep: (s) => {
+        checkInvariants(s);
+        for (const p of s.players) {
+          const fallen = Object.entries(s.buildings).filter(([, b]) => b.owner === p.id && b.fallen).map(([v]) => v);
+          if (fallen.length === 0) continue;
+          fallenSeen++;
+          // only the fallen city can become a city again
+          for (const v of validCities(s, p.id)) expect(fallen).toContain(v);
+        }
+      },
+    });
+    expect(res.finished).toBe(true);
+    expect(fallenSeen).toBeGreaterThan(0);
+  }, 60_000);
+});

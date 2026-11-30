@@ -1,9 +1,10 @@
 import './style.css';
 import { type Command, type GameEvent } from '@hexlands/engine';
 import { $, h } from './dom.ts';
-import { describeEvent, fmtLeft } from './format.ts';
+import { bundleText, describeEvent, fmtLeft } from './format.ts';
 import { Net, type Notice, type Update } from './net.ts';
-import { playBell, playDice, playFanfare, playTrade } from './sound.ts';
+import { playBell, playDice, playFanfare, playTrade, playYourTurn } from './sound.ts';
+import { alertPlayer, botOffersMuted, setBaseTitle } from './notify.ts';
 import { newState, zeroBundle, type LogLine, type Modal } from './state.ts';
 import { flightsFor, playFlights } from './fly.ts';
 import { newStats, recordStats } from './stats.ts';
@@ -39,7 +40,21 @@ function reloadSoon(message: string, build?: string): void {
   store('set', RELOADED_KEY, message);
   state.notice = { text: `${message} Reloading…`, kind: 'info' };
   render();
-  window.setTimeout(() => location.reload(), 2500);
+  window.setTimeout(() => void reloadWhenUp(), 2500);
+}
+
+/** Reload only once the server answers: an update is often followed by a restart, and a reload into a server that is down shows the browser's error page. */
+async function reloadWhenUp(): Promise<void> {
+  for (let i = 0; i < 90; i++) {
+    try {
+      const r = await fetch('/api/info', { cache: 'no-store' });
+      if (r.ok) break;
+    } catch {
+      /* down: try again in a second */
+    }
+    await new Promise((r) => window.setTimeout(r, 1000));
+  }
+  location.reload();
 }
 
 const afterReload = store('get', RELOADED_KEY);
@@ -59,12 +74,14 @@ const net = new Net({
   },
   onWelcome(w) {
     state.welcome = w;
+    state.restarting = false;
     if (!state.notice || state.notice.kind === 'error') state.notice = null;
     if (loadedBuild && w.build && w.build !== loadedBuild) reloadSoon('The game was updated.', w.build);
     render();
   },
   onNotice(n: Notice) {
     if (n.kind === 'reload') return reloadSoon(n.message, undefined);
+    if (n.kind === 'restart') state.restarting = true;
     state.notice = { text: n.message, kind: 'info' };
     render();
     window.setTimeout(() => {
@@ -112,18 +129,12 @@ const net = new Net({
     }
   },
   onLeft() {
-    state.welcome = null;
-    state.update = null;
-    state.log = [];
-    state.lastLogSeq = 0;
-  state.defenders = {};
-  state.stats = newStats();
-    state.defenders = {};
-    state.stats = newStats();
-    state.dice = null;
-    state.rolls = [];
-    state.modal = null;
-    render();
+    actions_onLeft();
+  },
+  onRematch(r) {
+    state.rematch = { room: r.room, by: r.by };
+    if (state.rematchAsked) actions.joinRematch();
+    else render();
   },
 });
 
@@ -273,9 +284,23 @@ function ingest(u: Update): void {
     // one bell per update, however many turns passed (bots can finish several quickly)
     recordFx(fresh as GameEvent[], u.view, prev);
     if (fresh.some((e) => e.type === 'DiceRolled')) playDice();
-    if (fresh.some((e) => e.type === 'TradeProposed')) playTrade();
+    const me = u.view.me;
+    const isBot = (id: string) => u.view.players.find((p) => p.id === id)?.kind === 'bot';
+    // offers to me (muted bots' offers are declined below, quietly)
+    const offers = fresh.filter((e) => e.type === 'TradeProposed' && e.from !== me && (!e.to || e.to.includes(me)) && !(isBot(e.from) && botOffersMuted()));
+    if (offers.length) {
+      playTrade();
+      const e = offers[offers.length - 1];
+      if (e.type === 'TradeProposed') alertPlayer('trade', '💱 Trade offer — Hexlands', `${name(e.from)} offers ${bundleText(e.give)} for ${bundleText(e.get)}`);
+    }
+    const yes = fresh.find((e) => e.type === 'TradeResponded' && e.accept && prev?.trades.some((t) => t.id === e.id && t.from === me));
+    if (yes && yes.type === 'TradeResponded') alertPlayer('trade', '✓ Offer accepted — Hexlands', `${name(yes.player)} accepted your offer: confirm it to trade`);
     if (fresh.some((e) => (e.type === 'LongestRoadChanged' || e.type === 'LargestArmyChanged') && e.player)) playFanfare();
-    if (fresh.some((e) => e.type === 'TurnEnded')) playBell();
+    const myTurn = fresh.some((e) => (e.type === 'TurnStarted' && e.player === me) || (e.type === 'SetupStepStarted' && e.player === me && e.expect === 'settlement'));
+    if (myTurn) {
+      playYourTurn();
+      alertPlayer('turn', '● Your turn — Hexlands', u.view.phase === 'setup' ? 'Place your settlement' : "It's your turn");
+    } else if (fresh.some((e) => e.type === 'TurnEnded')) playBell();
     const produced = fresh.filter((e) => e.type === 'ResourcesProduced' && e.reason === 'roll');
     if (produced.length) {
       state.flash = new Set(produced.flatMap((e) => (e.type === 'ResourcesProduced' ? (e.hexes ?? []) : [])));
@@ -286,6 +311,7 @@ function ingest(u: Update): void {
     }
   }
   if (fresh.length || !prev) armIdleBanner();
+  declineMutedOffers(u);
   // Close modals whose purpose has passed.
   const m = state.modal;
   if (m) {
@@ -323,6 +349,20 @@ function ingest(u: Update): void {
       return sel.kind === 'ship' ? c.type === 'MoveShip' && x.from === sel.from : ['MoveKnight', 'ActivateKnight', 'PromoteKnight', 'ChaseRobber'].includes(c.type) && (x.from ?? x.vertex) === sel.from;
     });
     if (!live || (prev && prev.turn?.player !== u.view.turn?.player)) state.select = null;
+  }
+}
+
+/** Offers from bots, when muted: decline each once, without showing it. */
+const declined = new Set<number>();
+function declineMutedOffers(u: Update): void {
+  if (!botOffersMuted()) return;
+  const me = u.view.me;
+  for (const t of u.view.trades) {
+    if (t.from === me || declined.has(t.id) || t.responses[me] !== undefined || (t.to && !t.to.includes(me))) continue;
+    if (u.view.players.find((p) => p.id === t.from)?.kind !== 'bot') continue;
+    if (!u.legal.commands.some((c) => c.type === 'RespondTrade' && c.tradeId === t.id && !c.accept)) continue;
+    declined.add(t.id);
+    net.command({ type: 'RespondTrade', tradeId: t.id, accept: false });
   }
 }
 
@@ -380,13 +420,32 @@ const actions: Actions = {
     net.command({ type: 'Chat', text });
   },
   rerender: () => render(),
+  declineMutedOffers() {
+    if (state.update) declineMutedOffers(state.update);
+    render();
+  },
+  rematch() {
+    if (state.rematch) return actions.joinRematch();
+    state.rematchAsked = true;
+    net.rematch();
+    render();
+  },
+  joinRematch() {
+    const r = state.rematch;
+    if (!r) return;
+    const me = state.update?.view.players.find((p) => p.id === state.update?.view.me)?.name ?? state.name;
+    resetGame();
+    state.notice = null;
+    net.join({ name: me, room: r.room });
+  },
   setName(name) {
     state.name = name;
     saveName(name);
   },
 };
 
-function actions_onLeft(): void {
+/** Forget everything about the game this page was showing. */
+function resetGame(): void {
   state.welcome = null;
   state.update = null;
   state.log = [];
@@ -396,6 +455,14 @@ function actions_onLeft(): void {
   state.dice = null;
   state.rolls = [];
   state.modal = null;
+  state.select = null;
+  state.rematch = null;
+  state.rematchAsked = false;
+  declined.clear();
+}
+
+function actions_onLeft(): void {
+  resetGame();
   render();
 }
 
@@ -486,7 +553,7 @@ function draw(): void {
   restoreInputs(saved);
   const newLog = root.querySelector('#log') as HTMLElement | null;
   if (newLog && wasAtBottom) newLog.scrollTop = newLog.scrollHeight;
-  document.title = u?.view.turn?.player === u?.view.me && u?.view.phase === 'playing' ? '● Your turn — Hexlands' : 'Hexlands';
+  setBaseTitle(u?.view.turn?.player === u?.view.me && u?.view.phase === 'playing' ? '● Your turn — Hexlands' : 'Hexlands');
 }
 
 // --------------------------------------------------------------------- start

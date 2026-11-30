@@ -2,7 +2,7 @@ import { topologyFor } from './geometry.ts';
 import { CARDS, RESOURCES, type Command, type LegalActions, type PlayerId, type Res, type Resource } from './types.ts';
 import { pick, type Rng } from './rng.ts';
 import type { Ledger } from './ledger.ts';
-import { makePlanner } from './planner.ts';
+import { makePlanner, offerOnce } from './planner.ts';
 import { makeNemesis } from './nemesis.ts';
 import { makeLookahead } from './lookahead.ts';
 import type { PlayerView } from './views.ts';
@@ -224,11 +224,13 @@ export const greedyStrategy: Strategy = {
     }
 
     // Occasionally propose a player trade: give the biggest pile for a missing resource.
-    if (legal.parameterized.some((p) => p.type === 'ProposeTrade') && !view.trades.some((t) => t.from === me) && rng() < 0.15) {
+    // (at most one offer a turn)
+    if (legal.parameterized.some((p) => p.type === 'ProposeTrade') && !view.trades.some((t) => t.from === me) && offerOnce(view) && rng() < 0.15) {
       const sorted = [...RESOURCES].sort((a, b) => view.myHand[b] - view.myHand[a]);
       const give = sorted[0];
       const get = sorted[sorted.length - 1];
       if (view.myHand[give] >= 2 && view.myHand[get] === 0) {
+        offerOnce(view, true);
         return { type: 'ProposeTrade', player: me, give: { [give]: 1 }, get: { [get]: 1 } };
       }
     }
