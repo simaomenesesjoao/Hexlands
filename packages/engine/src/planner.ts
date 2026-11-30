@@ -14,7 +14,7 @@ import type { Ledger } from './ledger.ts';
  * progress cards, treasures) it leaves to the fallback strategy.
  */
 const PRODUCING: readonly string[] = RESOURCES;
-const pips = (n: number | null) => (n === null ? 0 : 6 - Math.abs(7 - n));
+export const pips = (n: number | null) => (n === null ? 0 : 6 - Math.abs(7 - n));
 
 const COSTS = {
   road: { wood: 1, brick: 1 } as Res,
@@ -33,7 +33,7 @@ const minus = (hand: Res, cost: Res): Res => {
 const missing = (hand: Res, cost: Res) => Object.entries(cost).reduce((n, [k, c]) => n + Math.max(0, (c ?? 0) - (hand[k as Card] ?? 0)), 0);
 
 /** Everything the bot works out about the board, once per decision. */
-class Board {
+export class Board {
   readonly t: Topology;
   readonly weight: Record<string, number> = {};
   readonly mine: Record<Resource, number> = { wood: 0, brick: 0, sheep: 0, wheat: 0, ore: 0 };
@@ -407,7 +407,7 @@ function plan(view: PlayerView, legal: LegalActions, rng: Rng, ledger?: Ledger, 
 const proposals = new Map<string, number>();
 
 /** Length of an owner's longest road if `extra` were added (roads only; others' buildings cut a road). */
-function roadLen(b: Board, owner: string, extra?: EdgeId): number {
+export function roadLen(b: Board, owner: string, extra?: EdgeId): number {
   const t = b.t;
   const edges = new Set(Object.keys(b.v.roads).filter((e) => b.v.roads[e] === owner));
   if (extra) edges.add(extra);

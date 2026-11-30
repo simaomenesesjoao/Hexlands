@@ -68,7 +68,7 @@ export function runGame(opts: RunOptions): RunResult {
     mustOk({ type: 'JoinGame', player: id, name: `Bot ${i + 1}`, kind: 'bot', strategy });
   });
   // Make sure there is a host even though everyone is a bot.
-  push([{ type: 'PlayerControllerChanged', player: ids[0], kind: 'human' }]);
+  push([{ type: 'PlayerControllerChanged', player: ids[0], kind: 'human', strategy: opts.strategies[0] }]);
   for (const r of opts.rules ?? []) mustOk({ type: 'SetRule', player: ids[0], rule: r, enabled: true });
   if (opts.settings) mustOk({ type: 'SetSettings', player: ids[0], ...opts.settings });
   mustOk({ type: 'StartGame', player: ids[0] });

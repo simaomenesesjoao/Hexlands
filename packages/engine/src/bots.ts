@@ -3,6 +3,7 @@ import { CARDS, RESOURCES, type Command, type LegalActions, type PlayerId, type 
 import { pick, type Rng } from './rng.ts';
 import type { Ledger } from './ledger.ts';
 import { makePlanner } from './planner.ts';
+import { makeNemesis } from './nemesis.ts';
 import { makeLookahead } from './lookahead.ts';
 import type { PlayerView } from './views.ts';
 
@@ -252,6 +253,7 @@ export const STRATEGIES: Record<string, Strategy> = {
   greedy: greedyStrategy,
   planner: makePlanner(greedyStrategy),
   careful: makePlanner(greedyStrategy, true),
+  nemesis: makeNemesis(greedyStrategy),
 };
 
 /** Choose a command for a seat; falls back to a random legal command if the strategy has no idea. */
