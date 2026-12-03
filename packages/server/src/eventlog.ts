@@ -11,6 +11,34 @@ export interface Snapshot {
   seq: number;
   hash: string;
   state: GameState;
+  /** Version of the engine code that computed `state` (see RoomOptions.codeVersion). */
+  code?: string;
+}
+
+/** Every event in a room's log, read from disk. For the rare callers that need the whole history. */
+export function readEvents(dir: string): LoggedEvent[] {
+  const raw = fs.readFileSync(path.join(dir, 'events.jsonl'), 'utf8');
+  const events: LoggedEvent[] = [];
+  for (const line of raw.split('\n')) {
+    if (line.trim() === '') continue;
+    let e: LoggedEvent;
+    try {
+      e = JSON.parse(line) as LoggedEvent;
+    } catch {
+      break; // a torn last line, being written right now or left by a crash
+    }
+    if (e.seq !== events.length + 1) throw new Error(`corrupt event log in ${dir}: expected seq ${events.length + 1}, found ${e.seq}`);
+    events.push(e);
+  }
+  return events;
+}
+
+/** Number of complete lines in a room's log, without parsing them. */
+export function countEvents(dir: string): number {
+  const raw = fs.readFileSync(path.join(dir, 'events.jsonl'), 'utf8');
+  let n = 0;
+  for (let i = raw.indexOf('\n'); i >= 0; i = raw.indexOf('\n', i + 1)) n++;
+  return n;
 }
 
 export interface OpenedLog {

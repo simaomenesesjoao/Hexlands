@@ -34,6 +34,10 @@ export interface ServerOptions {
   rateLimit?: number;
   /** Computes the build id of the running code. Default: a hash of `staticDir`. */
   buildId?: () => string;
+  /** Version of the engine code, so a room can be loaded from its snapshot (see RoomOptions.codeVersion). */
+  codeVersion?: string;
+  /** A finished game nobody is connected to goes back to disk after this long. Default 10 minutes. */
+  parkAfterMs?: number;
 }
 
 export interface RunningServer {
@@ -86,9 +90,12 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     rng: cryptoRng,
     log,
     getBuild,
+    codeVersion: options.codeVersion,
   };
   const manager = new RoomManager(roomOpts);
   manager.loadAll();
+  const parkAfterMs = options.parkAfterMs ?? 10 * 60_000;
+  const sweeper = setInterval(() => manager.sweep(parkAfterMs), Math.min(60_000, Math.max(50, parkAfterMs / 2)));
 
   const httpServer = http.createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://x');
@@ -189,6 +196,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     announce,
     async close() {
       clearInterval(heartbeat);
+      clearInterval(sweeper);
       clearTimeout(debounce);
       watcher?.close();
       manager.close();
@@ -455,7 +463,7 @@ function handleAdmin(msg: Extract<ClientMessage, { t: 'admin' }>, room: Room, ma
       return reply(true, {
         status: room.status,
         divergence: room.divergence,
-        seq: room.events.length,
+        seq: room.seq,
         seats: [...room.seats.values()].map((s) => ({ id: s.playerId, connected: !!s.conn, timeoutMs: s.timeoutMs })),
       });
   }

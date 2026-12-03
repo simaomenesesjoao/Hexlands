@@ -12,7 +12,7 @@ in [RULES.md](RULES.md), the project plan in [plan.md](plan.md).)*
 
 ```bash
 npm install
-npm start            # builds the client, then serves on http://0.0.0.0:3000
+npm start            # builds the client and server, then serves on http://0.0.0.0:3000
 ```
 
 The terminal prints the addresses to share (and a QR code). One person creates a room and gives
@@ -34,13 +34,18 @@ Each game lives in `data/games/<ROOM>/`:
 - `events.jsonl` — **the source of truth**: one JSON event per line, `fsync`ed before a move is
   acknowledged. The whole game state can be rebuilt from it (torn last lines after a crash are
   dropped automatically).
-- `snapshot.json` — state + hash every 25 events; on startup the replay is checked against it. If
-  they disagree (typically because rules code changed what old events mean) the game is paused and
-  the host decides in **Host tools**.
+- `snapshot.json` — state + hash every 25 events, and the version of the engine code that computed
+  them. A room loads from its snapshot when the engine code is unchanged. After a code change it
+  replays the whole log and checks it against the snapshot instead. If they disagree (typically
+  because rules code changed what old events mean) the game is paused and the host decides in
+  **Host tools**.
 - `seats.json` — seat tokens so players and bots can reconnect.
 - `ops.log` — operational notes (timeouts, admin actions, repairs).
 
-On restart the server restores every unfinished game and clients reconnect automatically.
+On restart the server restores every unfinished game and clients reconnect automatically. Finished
+games stay on disk until one of their players (or someone with the room code) opens them, and go back
+to disk 10 minutes after the last one leaves. A room keeps only its newest events in memory; the
+full log is read from disk when needed (forking, verifying, a bot catching up after a restart).
 
 ## Developing while playing
 

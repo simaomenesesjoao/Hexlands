@@ -85,13 +85,13 @@ describe('admin tools', () => {
       const { host } = await startedGame(server.port, 4);
       const code = host.welcome!.room;
       const room = server.manager.get(code)!;
-      const seq = Math.floor(room.events.length / 2);
+      const seq = Math.floor(room.seq / 2);
       const res = (await host.admin({ action: 'fork', seq })) as { ok: boolean; data: { room: string } };
       expect(res.ok).toBe(true);
       const forked = server.manager.get(res.data.room)!;
       expect(forked.code).not.toBe(code);
-      expect(forked.events).toHaveLength(seq);
-      expect(stateHash(forked.state)).toBe(stateHash(replay(room.events.slice(0, seq))));
+      expect(forked.seq).toBe(seq);
+      expect(stateHash(forked.state)).toBe(stateHash(replay(room.allEvents().slice(0, seq))));
 
       // the original is untouched and the same token joins the fork
       const other = await TestClient.connect(server.port);
@@ -186,7 +186,7 @@ describe('crash safety and divergence', () => {
       // the bots resume right away, so compare with the log up to the snapshot, not with the live state
       const fixed = JSON.parse(fs.readFileSync(snapFile, 'utf8'));
       expect(fixed.hash).not.toBe('00000000000000');
-      expect(fixed.hash).toBe(stateHash(replay(room.events.slice(0, fixed.seq))));
+      expect(fixed.hash).toBe(stateHash(replay(room.allEvents().slice(0, fixed.seq))));
       new ExternalBot(again);
       await again.waitFor((c) => c.last?.view.phase === 'finished', 90000, 'finish after accepting');
     } finally {

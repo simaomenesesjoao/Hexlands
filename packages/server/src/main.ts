@@ -7,6 +7,7 @@ const port = Number(process.env.PORT ?? 3000);
 const dataDir = path.resolve(process.env.DATA_DIR ?? 'data');
 const staticDir = path.resolve(process.env.STATIC_DIR ?? path.join(import.meta.dirname, '../../client/dist'));
 const delay = Number(process.env.BOT_DELAY_MS ?? 1000);
+const engineDir = path.join(import.meta.dirname, '../../engine/src');
 
 const server = await startServer({
   port,
@@ -17,7 +18,9 @@ const server = await startServer({
   // how long a bot waits for people to answer its trade offer
   offerWaitMs: process.env.OFFER_WAIT_MS ? Number(process.env.OFFER_WAIT_MS) : undefined,
   // Client bundle plus engine/server sources: a change to any of them means connected browsers should reload.
-  buildId: () => computeBuildId([staticDir, path.join(import.meta.dirname, '../../engine/src'), import.meta.dirname]),
+  buildId: () => computeBuildId([staticDir, engineDir, import.meta.dirname]),
+  // Snapshots written by this same engine code are trusted when a room is loaded; after a change the log is replayed and checked.
+  codeVersion: computeBuildId([engineDir]),
 });
 
 console.log(`\nHexlands is running. Data directory: ${dataDir}`);

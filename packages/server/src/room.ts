@@ -26,7 +26,7 @@ import {
   type Rng,
   type ServerMessage,
 } from '@hexlands/engine';
-import { EventLog, diffJson, readJson, snapshotPath, writeJsonAtomic, type Snapshot } from './eventlog.ts';
+import { EventLog, diffJson, readEvents, readJson, snapshotPath, writeJsonAtomic, type Snapshot } from './eventlog.ts';
 
 export interface Conn {
   send(msg: ServerMessage): void;
@@ -53,7 +53,17 @@ export interface RoomOptions {
   getBuild?: () => string | null;
   /** How long a bot waits for connected people to answer its trade offer before moving on (default 15 s). */
   offerWaitMs?: number;
+  /**
+   * Version of the engine code (a hash of its sources), stored in each snapshot. Loading a room starts
+   * from a snapshot that this same version wrote; after a code change it replays the whole log instead
+   * and checks it against the snapshot, which is how changed rules that rewrite history are caught.
+   * Unset: always replay the whole log.
+   */
+  codeVersion?: string;
 }
+
+/** Events kept in memory per room (the newest ones); the full log stays on disk. */
+export const RECENT_EVENTS = 200;
 
 export const cryptoRng: Rng = () => crypto.randomInt(0, 2 ** 32) / 2 ** 32;
 
@@ -63,7 +73,10 @@ export type Result<T = object> = ({ ok: true } & T) | { ok: false; error: string
 
 export class Room {
   state: GameState = initialState();
-  events: LoggedEvent[] = [];
+  /** The newest events, at least RECENT_EVENTS of them once the game has that many. All of them: allEvents(). */
+  recent: LoggedEvent[] = [];
+  /** How this room was last loaded: from a snapshot, or by replaying its whole log. */
+  loadedFrom: 'snapshot' | 'replay' | 'new' = 'new';
   /** What each bot has worked out about the others' hands (rebuilt from the log after a restart). */
   private ledgers = new Map<PlayerId, Ledger>();
   seats = new Map<PlayerId, Seat>();
@@ -104,39 +117,54 @@ export class Room {
     return room;
   }
 
-  /** Rebuild a room from its directory: replay the log and verify against the snapshot. */
+  /**
+   * Rebuild a room from its directory. With a snapshot written by the same engine code, start from it
+   * and apply the events after it. Otherwise replay the whole log, check it against the snapshot, and
+   * (if they agree) write a new snapshot so the next load is quick.
+   */
   static load(dir: string, opts: RoomOptions): Room {
     const code = path.basename(dir);
     const room = new Room(code, dir, opts);
     const opened = EventLog.open(dir);
+    const events = opened.events;
     room.log = opened.log;
-    room.events = opened.events;
     if (opened.repaired) room.ops('dropped a torn last line from events.jsonl (crash during write?)');
 
     const snap = readJson<Snapshot>(snapshotPath(dir));
-    let state = initialState();
-    let atSnapshot: GameState | null = null;
-    for (const e of opened.events) {
-      state = applyEvent(state, e);
-      if (snap && e.seq === snap.seq) atSnapshot = state;
+    let state: GameState;
+    if (snap && opts.codeVersion && snap.code === opts.codeVersion && snap.seq <= events.length && stateHash(snap.state) === snap.hash) {
+      state = snap.state;
+      for (let i = snap.seq; i < events.length; i++) state = applyEvent(state, events[i]);
+      room.lastSnapshotSeq = snap.seq;
+      room.loadedFrom = 'snapshot';
+    } else {
+      state = initialState();
+      let atSnapshot: GameState | null = null;
+      for (const e of events) {
+        state = applyEvent(state, e);
+        if (snap && e.seq === snap.seq) atSnapshot = state;
+      }
+      room.lastSnapshotSeq = snap?.seq ?? 0;
+      room.loadedFrom = 'replay';
+      if (snap) {
+        if (snap.seq > events.length) {
+          room.status = 'diverged';
+          room.divergence = { seq: snap.seq, diff: [`snapshot is at seq ${snap.seq} but the log only has ${events.length} events`] };
+        } else if (atSnapshot && stateHash(atSnapshot) !== snap.hash) {
+          room.status = 'diverged';
+          room.divergence = { seq: snap.seq, diff: diffJson(snap.state, atSnapshot) };
+        }
+        if (room.status === 'diverged') {
+          room.ops(`DIVERGED at seq ${snap.seq}: replaying the log gives a different state than the snapshot:\n${room.divergence!.diff.join('\n')}`);
+        }
+      }
     }
     room.state = state;
-    room.lastSnapshotSeq = snap?.seq ?? 0;
-    if (snap) {
-      if (snap.seq > opened.events.length) {
-        room.status = 'diverged';
-        room.divergence = { seq: snap.seq, diff: [`snapshot is at seq ${snap.seq} but the log only has ${opened.events.length} events`] };
-      } else if (atSnapshot && stateHash(atSnapshot) !== snap.hash) {
-        room.status = 'diverged';
-        room.divergence = { seq: snap.seq, diff: diffJson(snap.state, atSnapshot) };
-      }
-      if (room.status === 'diverged') {
-        room.ops(`DIVERGED at seq ${snap.seq}: replaying the log gives a different state than the snapshot:\n${room.divergence!.diff.join('\n')}`);
-      }
-    }
+    room.recent = events.slice(-RECENT_EVENTS);
+    if (room.loadedFrom === 'replay' && room.status === 'ok' && opts.codeVersion && events.length > 0) room.writeSnapshot();
     room.rematch = readJson<{ room: string; by: string }>(path.join(dir, 'rematch.json')) ?? null;
     const seats = readJson<Record<PlayerId, { token: string; timeoutMs?: number }>>(path.join(dir, 'seats.json')) ?? {};
-    for (const p of state.players) {
+    for (const p of room.state.players) {
       const s = seats[p.id];
       room.seats.set(p.id, { playerId: p.id, token: s?.token ?? crypto.randomUUID(), conn: null, timeoutMs: s?.timeoutMs });
     }
@@ -153,6 +181,23 @@ export class Room {
     this.forcedTimers.clear();
     for (const s of this.seats.values()) s.conn?.close(1001, 'server shutting down');
     this.log.close();
+  }
+
+  /** Number of events in the log. */
+  get seq(): number {
+    return this.log.lastSeq;
+  }
+
+  /** The whole log, read from disk (the room only keeps the newest events in memory). */
+  allEvents(): LoggedEvent[] {
+    const events = readEvents(this.dir);
+    if (events.length !== this.log.lastSeq) throw new Error(`room ${this.code}: the log on disk has ${events.length} events, expected ${this.log.lastSeq}`);
+    return events;
+  }
+
+  /** A finished game nobody is looking at, with its final state on disk: safe to drop from memory. */
+  idle(): boolean {
+    return this.state.phase === 'finished' && this.lastSnapshotSeq === this.log.lastSeq && ![...this.seats.values()].some((s) => s.conn);
   }
 
   ops(message: string): void {
@@ -208,7 +253,7 @@ export class Room {
     if (seat.conn && seat.conn !== conn) seat.conn.close(4000, 'replaced by a newer connection');
     seat.conn = conn;
     conn.send({ t: 'welcome', protocol: PROTOCOL_VERSION, room: this.code, playerId, token: seat.token, host: this.state.hostId === playerId, build: this.opts.getBuild?.() ?? undefined });
-    this.sendUpdate(seat, this.events.slice(-200), true);
+    this.sendUpdate(seat, this.recent.slice(-RECENT_EVENTS), true);
     if (this.rematch) conn.send({ t: 'rematch', ...this.rematch });
   }
 
@@ -263,7 +308,8 @@ export class Room {
 
   private persist(events: GameEvent[], newState: GameState): LoggedEvent[] {
     const stamped = this.log.append(events);
-    this.events.push(...stamped);
+    this.recent.push(...stamped);
+    if (this.recent.length > 2 * RECENT_EVENTS) this.recent.splice(0, this.recent.length - RECENT_EVENTS);
     this.state = newState;
     this.maybeSnapshot();
     this.syncClocks(); // before broadcasting, so the update carries the new deadlines
@@ -271,11 +317,16 @@ export class Room {
     return stamped;
   }
 
-  private maybeSnapshot(force = false): void {
+  private maybeSnapshot(): void {
     const seq = this.log.lastSeq;
     if (seq === this.lastSnapshotSeq) return;
-    if (!force && seq - this.lastSnapshotSeq < this.opts.snapshotEvery && this.state.phase !== 'finished') return;
-    writeJsonAtomic(snapshotPath(this.dir), { seq, hash: stateHash(this.state), state: this.state } satisfies Snapshot);
+    if (seq - this.lastSnapshotSeq < this.opts.snapshotEvery && this.state.phase !== 'finished') return;
+    this.writeSnapshot();
+  }
+
+  private writeSnapshot(): void {
+    const seq = this.log.lastSeq;
+    writeJsonAtomic(snapshotPath(this.dir), { seq, hash: stateHash(this.state), state: this.state, code: this.opts.codeVersion } satisfies Snapshot);
     this.lastSnapshotSeq = seq;
   }
 
@@ -407,8 +458,8 @@ export class Room {
       const pending = this.state.players.some((p) => p.id !== id && p.kind === 'human' && (!t.to || t.to.includes(p.id)) && t.responses[p.id] === undefined && this.connected(p.id));
       if (!pending) continue;
       let at = Date.now();
-      for (let i = this.events.length - 1; i >= 0; i--) {
-        const e = this.events[i];
+      for (let i = this.recent.length - 1; i >= 0; i--) {
+        const e = this.recent[i];
         if (e.type === 'TradeProposed' && e.id === t.id) { at = e.ts; break; }
       }
       wait = Math.max(wait, at + limit - Date.now());
@@ -431,7 +482,10 @@ export class Room {
     const view = viewFor(this.state, id);
     const legal = legalCommands(this.state, id);
     const ledger = this.ledgers.get(id) ?? this.ledgers.set(id, new Ledger(id)).get(id)!;
-    ledger.sync(this.events);
+    // A new ledger (after a restart) or one that fell behind the events kept in memory reads the whole log.
+    const offset = this.log.lastSeq - this.recent.length;
+    if (ledger.seen < offset) ledger.sync(this.allEvents());
+    else ledger.sync(this.recent, offset);
     let cmd = chooseCommand(strategy, view, legal, this.opts.rng, ledger);
     let res = cmd ? this.submit(id, cmd) : null;
     if (!res || !res.ok) {
@@ -454,7 +508,7 @@ export class Room {
   // --------------------------------------------------------------- admin
 
   verify(): { ok: boolean; seq: number; liveHash: string; replayHash: string; diff: string[] } {
-    const replayed = replay(this.events);
+    const replayed = replay(this.allEvents());
     const liveHash = stateHash(this.state);
     const replayHash = stateHash(replayed);
     return {
@@ -468,10 +522,10 @@ export class Room {
 
   /** Accept what the current code makes of the log as the truth (after a reported divergence). */
   acceptReplay(): Result {
-    this.state = replay(this.events);
+    this.state = replay(this.allEvents());
     this.status = 'ok';
     this.divergence = null;
-    this.maybeSnapshot(true);
+    this.writeSnapshot();
     this.ops('host accepted the replayed state as the new truth');
     this.broadcast([]);
     this.scheduleBots();
@@ -492,7 +546,7 @@ export class Room {
   /** Copy events 1..seq into a fresh room directory (non-destructive "rewind"). */
   copyPrefixTo(newDir: string, seq: number): void {
     fs.mkdirSync(newDir, { recursive: true });
-    const lines = this.events.slice(0, seq).map((e) => JSON.stringify(e) + '\n');
+    const lines = this.allEvents().slice(0, seq).map((e) => JSON.stringify(e) + '\n');
     fs.writeFileSync(path.join(newDir, 'events.jsonl'), lines.join(''));
     const seatsFile = path.join(this.dir, 'seats.json');
     if (fs.existsSync(seatsFile)) fs.copyFileSync(seatsFile, path.join(newDir, 'seats.json'));

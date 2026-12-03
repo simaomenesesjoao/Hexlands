@@ -35,10 +35,20 @@ export class Ledger {
 
   constructor(readonly viewer: PlayerId) {}
 
-  /** Read any events not seen yet (call with the whole log; it only looks at the new part). */
-  sync(log: readonly GameEvent[]): void {
-    if (log.length < this.cursor) this.reset();
-    for (; this.cursor < log.length; this.cursor++) this.apply(redactEvent(log[this.cursor], this.viewer));
+  /** How many events of the game this ledger has read. */
+  get seen(): number {
+    return this.cursor;
+  }
+
+  /**
+   * Read any events not seen yet (call with the whole log; it only looks at the new part).
+   * `offset` says how many events of the game come before `log[0]`, for callers that only keep
+   * the recent part of the log; it must not skip events the ledger has not read.
+   */
+  sync(log: readonly GameEvent[], offset = 0): void {
+    if (offset + log.length < this.cursor) this.reset();
+    if (offset > this.cursor) throw new Error(`ledger has read ${this.cursor} events but was given events from ${offset + 1} on`);
+    for (; this.cursor < offset + log.length; this.cursor++) this.apply(redactEvent(log[this.cursor - offset], this.viewer));
   }
 
   private reset(): void {

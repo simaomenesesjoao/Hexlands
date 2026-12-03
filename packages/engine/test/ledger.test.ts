@@ -31,6 +31,21 @@ function audit(seed: number, settings?: SettingsPatch): { checks: number } {
 }
 
 describe('card ledger', () => {
+  it('reads the log in windows (the server keeps only recent events) exactly as in one go', () => {
+    const res = runGame({ seed: 7, strategies: ['planner', 'greedy', 'careful'], maxSteps: 60000 });
+    const whole = new Ledger('p2');
+    whole.sync(res.events);
+    const windowed = new Ledger('p2');
+    for (let end = 50; end < res.events.length + 50; end += 50) {
+      const from = Math.max(0, end - 120); // overlapping windows, like the server's recent events
+      windowed.sync(res.events.slice(from, end), from);
+    }
+    expect(windowed.seen).toBe(res.events.length);
+    expect(JSON.stringify(windowed)).toBe(JSON.stringify(whole));
+    // a window that skips events the ledger has not read is refused
+    expect(() => new Ledger('p2').sync(res.events.slice(10, 20), 10)).toThrow(/has read 0 events/);
+  });
+
   it('counts every other hand exactly, all game long (base game)', () => {
     for (let seed = 1; seed <= 4; seed++) expect(audit(seed).checks).toBeGreaterThan(100);
   }, 60_000);

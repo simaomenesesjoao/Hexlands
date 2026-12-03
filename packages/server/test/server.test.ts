@@ -109,7 +109,7 @@ describe('reconnection and restart', () => {
       await again.waitFor((c) => !!c.welcome && !!c.last, 5000, 'welcome');
       expect(again.welcome!.playerId).toBe(host.welcome!.playerId);
       expect(again.last!.history).toBe(true);
-      expect(again.last!.seq).toBe(server.manager.get(code)!.events.length);
+      expect(again.last!.seq).toBe(server.manager.get(code)!.seq);
       expect(again.last!.events.length).toBeGreaterThan(5); // recent history is replayed to the client
       new ExternalBot(again);
       await again.waitFor(finished, 90000, 'game to finish');
@@ -144,7 +144,7 @@ describe('reconnection and restart', () => {
     const bot1 = new ExternalBot(host);
     await host.waitFor((c) => (c.last?.view.turn?.number ?? 0) >= 6, 60000, 'some turns');
     const beforeHash = stateHash(server.manager.get(code)!.state);
-    const beforeSeq = server.manager.get(code)!.events.length;
+    const beforeSeq = server.manager.get(code)!.seq;
     await server.close();
     void bot1;
 
@@ -153,8 +153,8 @@ describe('reconnection and restart', () => {
       const room = server.manager.get(code)!;
       expect(room).toBeTruthy();
       expect(room.status).toBe('ok');
-      expect(room.events.length).toBeGreaterThanOrEqual(beforeSeq);
-      if (room.events.length === beforeSeq) expect(stateHash(room.state)).toBe(beforeHash);
+      expect(room.seq).toBeGreaterThanOrEqual(beforeSeq);
+      if (room.seq === beforeSeq) expect(stateHash(room.state)).toBe(beforeHash);
 
       const again = await TestClient.connect(server.port);
       again.hello({ token, room: code });
