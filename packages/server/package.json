@@ -4,6 +4,9 @@
   "private": true,
   "type": "module",
   "main": "src/index.ts",
+  "scripts": {
+    "build": "node scripts/build.mjs"
+  },
   "dependencies": {
     "@hexlands/engine": "*",
     "qrcode": "^1.5.4",

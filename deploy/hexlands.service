@@ -8,7 +8,7 @@ User=hexlands
 Group=hexlands
 WorkingDirectory=/opt/hexlands/deploy/live/prod
 Environment=PORT=3000 HOST=127.0.0.1 DATA_DIR=/opt/hexlands/data/prod NODE_ENV=production
-ExecStart=/opt/hexlands/deploy/live/prod/node_modules/.bin/tsx packages/server/src/main.ts
+ExecStart=/usr/bin/env node --enable-source-maps packages/server/dist/main.js
 Restart=on-failure
 RestartSec=2
 TimeoutStopSec=15

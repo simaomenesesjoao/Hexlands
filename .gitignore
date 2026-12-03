@@ -3,6 +3,7 @@ node_modules/
 
 # build output (npm run build)
 packages/client/dist/
+packages/server/dist/
 *.tsbuildinfo
 
 # game data: saved games, event logs, chat, seat tokens and the operator token (data/announce.token)

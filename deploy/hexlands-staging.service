@@ -8,7 +8,7 @@ User=hexlands_staging
 Group=hexlands_staging
 WorkingDirectory=/opt/hexlands/deploy/live/staging
 Environment=PORT=3001 HOST=127.0.0.1 DATA_DIR=/opt/hexlands/data/staging NODE_ENV=production
-ExecStart=/opt/hexlands/deploy/live/staging/node_modules/.bin/tsx packages/server/src/main.ts
+ExecStart=/usr/bin/env node --enable-source-maps packages/server/dist/main.js
 Restart=on-failure
 RestartSec=2
 TimeoutStopSec=15

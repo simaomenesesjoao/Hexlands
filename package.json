@@ -12,13 +12,14 @@
     "announce": "tsx packages/server/src/announce.ts",
     "fuzz": "tsx packages/engine/scripts/fuzz.ts",
     "dev": "tsx watch packages/server/src/main.ts",
-    "build": "npm run build -w @hexlands/client",
-    "start": "npm run build && tsx packages/server/src/main.ts",
+    "build": "npm run build -w @hexlands/client && npm run build -w @hexlands/server",
+    "start": "npm run build && node --enable-source-maps packages/server/dist/main.js",
     "e2e": "npm run build && playwright test"
   },
   "devDependencies": {
     "@playwright/test": "^1.64.1",
     "@types/node": "^26.6.5",
+    "esbuild": "^0.28.2",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitest": "^5.0.5"

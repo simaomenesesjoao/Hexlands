@@ -16,7 +16,8 @@ export default defineConfig({
   workers: 1,
   reporter: [['list']],
   webServer: {
-    command: 'npx tsx packages/server/src/main.ts',
+    // `npm run e2e` builds first, so this runs the same bundle as production
+    command: 'node --enable-source-maps packages/server/dist/main.js',
     url: `http://127.0.0.1:${PORT}/api/info`,
     reuseExistingServer: false,
     timeout: 30_000,

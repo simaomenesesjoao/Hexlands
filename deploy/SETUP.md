@@ -403,7 +403,7 @@ userdel hexlands; userdel hexlands_staging; userdel -r hexlands_deploy
 |---|---|
 | A site shows **502 Bad Gateway** | The game isn't running. `systemctl status hexlands`, then `journalctl -u hexlands -n 50`. It also shows 502 until the first deploy has run. |
 | The page loads but the game never connects | The nginx `Upgrade` and `Connection` lines are missing from the site file. |
-| The service starts and stops at once | Often the sandbox. The journal shows what was refused. Most likely the TypeScript runner (`tsx`) wants a writable cache or home folder (look for `EACCES` or `EROFS`). Try adding `Environment=TMPDIR=/tmp` to the service file, or add the folder to `ReadWritePaths=`, then `systemctl daemon-reload && systemctl restart hexlands`. |
+| The service starts and stops at once | Often the sandbox. The journal shows what was refused. Look for `EACCES` or `EROFS`: something tried to write outside `ReadWritePaths=`. Add the folder there, then `systemctl daemon-reload && systemctl restart hexlands`. If the journal says `Cannot find module .../packages/server/dist/main.js`, the release was not built (`npm run build` makes it). |
 | `env: node: No such file or directory` in the journal | Node isn't on systemd's `PATH`. It must be in `/usr/bin` or `/usr/local/bin`. |
 | `Permission denied (publickey)` when a friend runs an ssh command | Their key isn't in `/opt/hexlands/admin/keys/hexlands_deploy`, or the `Match` block isn't active: rerun the two `sshd -T` commands in step 6. |
 | `could not fetch branch` | The branch isn't pushed to GitHub, or the deploy key is missing: `runuser -u hexlands_deploy -- git -C /opt/hexlands/deploy/repo fetch`. |
